@@ -36,7 +36,7 @@ The panel opens in your browser. Enter an address, give the project a name, choo
 
 Follow the run live: time spent, estimated time left, pages visited and pages still to go.
 
-![Runs page: a clone in progress with a progress bar, time spent and left, and page counts](docs/screenshots/runs.png)
+![Runs page: two clones in progress, each with a progress ring, and the time spent, time left and page counts](docs/screenshots/runs.png)
 
 ### Or with one command
 
@@ -68,7 +68,7 @@ Each page gets its own file at its original path (`/blog/post-1` becomes `blog/p
 
 Every clone is listed with a thumbnail. Open one to preview its templates at desktop, tablet and mobile widths, see which pages each template covers, or download everything as a ZIP file.
 
-![Sites page: three cloned sites with thumbnails, template counts and sizes](docs/screenshots/sites.png)
+![Sites page: three cloned sites with thumbnails, page counts and sizes, and a stopped run that can be resumed](docs/screenshots/sites.png)
 
 ## Install
 
