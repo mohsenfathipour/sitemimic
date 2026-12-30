@@ -1,0 +1,207 @@
+import { randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
+import path from 'node:path';
+import { DEFAULTS, loadConfig, saveConfig, validate } from './config.ts';
+import { mimic, type Manifest, type Progress } from './engine.ts';
+import { siteDir, startUrls } from './url.ts';
+
+const PANEL_HTML = path.join(import.meta.dirname, '..', 'panel', 'index.html');
+const MIME: Record<string, string> = {
+  html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8',
+  json: 'application/json', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+  webp: 'image/webp', avif: 'image/avif', ico: 'image/x-icon', woff2: 'font/woff2', woff: 'font/woff', ttf: 'font/ttf', otf: 'font/otf',
+  mp4: 'video/mp4', webm: 'video/webm', mp3: 'audio/mpeg',
+};
+
+interface Job {
+  id: string;
+  url: string;
+  status: 'running' | 'done' | 'failed' | 'cancelled';
+  startedAt: string;
+  progress: Progress;
+  logs: { level: string; message: string }[];
+  error?: string;
+  /** Folder name of the finished clone. */
+  site?: string;
+}
+
+class BadRequest extends Error {}
+
+/** Starts the panel and, on the next port, a preview server for finished clones. */
+export async function startPanel(port: number): Promise<string> {
+  const jobs = new Map<string, { job: Job; abort: AbortController; key: string }>();
+  const previewOrigin = `http://127.0.0.1:${port + 1}`;
+
+  const startJob = async (body: any): Promise<Job> => {
+    if (typeof body?.url !== 'string' || !body.url.trim()) throw new BadRequest('Enter a site address');
+    let key: string;
+    let overrides;
+    try {
+      key = siteDir(new URL(startUrls(body.url)[0]!));
+      overrides = validate(body.options ?? {});
+    } catch (e) {
+      throw new BadRequest((e as Error).message);
+    }
+    const options = { ...(await loadConfig()), ...overrides };
+    if ([...jobs.values()].some((j) => j.key === key && j.job.status === 'running')) {
+      throw new BadRequest(`${key} is already being cloned`);
+    }
+    const job: Job = {
+      id: randomUUID(),
+      url: body.url.trim(),
+      status: 'running',
+      startedAt: new Date().toISOString(),
+      progress: { phase: 'crawling', pages: 0, queued: 0, assets: 0 },
+      logs: [],
+    };
+    const abort = new AbortController();
+    jobs.set(job.id, { job, abort, key });
+    const finished = [...jobs.values()].filter((j) => j.job.status !== 'running');
+    for (const old of finished.slice(0, -20)) jobs.delete(old.job.id);
+
+    mimic(job.url, options, body.force === true, {
+      signal: abort.signal,
+      log: (message, level) => {
+        job.logs.push({ message, level });
+        if (job.logs.length > 300) job.logs.shift();
+      },
+      progress: (p) => void (job.progress = p),
+    }).then(
+      ({ dir }) => {
+        job.site = path.basename(dir);
+        job.status = 'done';
+      },
+      (e: Error) => {
+        job.status = abort.signal.aborted ? 'cancelled' : 'failed';
+        job.error = e.message;
+      },
+    );
+    return job;
+  };
+
+  const listSites = async () => {
+    const root = path.resolve((await loadConfig()).out);
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+    const sites = await Promise.all(
+      entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map(async (e) => {
+        try {
+          const m = JSON.parse(await readFile(path.join(root, e.name, 'mimic.json'), 'utf8')) as Manifest;
+          return {
+            name: e.name, dir: path.join(root, e.name), source: m.source, createdAt: m.createdAt, stats: m.stats,
+            failedAssets: m.failedAssets.length,
+            templates: m.templates.map((t) => ({ file: t.file, title: t.title, source: t.source, pages: t.pages.length })),
+          };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    return sites.filter((s) => s !== null).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  };
+
+  const panel: RequestListener = async (req, res) => {
+    const { pathname } = new URL(req.url ?? '/', 'http://localhost');
+    const route = `${req.method} ${pathname}`;
+    if (route === 'GET /') {
+      res.setHeader('content-security-policy', `default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-src ${previewOrigin}; img-src data:; base-uri 'none'; frame-ancestors 'none'`);
+      return send(res, 200, await readFile(PANEL_HTML), 'text/html; charset=utf-8');
+    }
+    if (route === 'GET /api/state') {
+      return json(res, 200, { jobs: [...jobs.values()].map((j) => j.job).reverse(), sites: await listSites(), previewOrigin });
+    }
+    if (route === 'GET /api/config') return json(res, 200, { config: await loadConfig(), defaults: DEFAULTS });
+    if (route === 'PUT /api/config') {
+      const body = await readJson(req);
+      let options;
+      try {
+        options = validate(body);
+      } catch (e) {
+        throw new BadRequest((e as Error).message);
+      }
+      const config = { ...(await loadConfig()), ...options };
+      await saveConfig(config);
+      return json(res, 200, { config });
+    }
+    if (route === 'POST /api/jobs') return json(res, 201, await startJob(await readJson(req)));
+    const cancel = /^POST \/api\/jobs\/([\w-]+)\/cancel$/.exec(route);
+    if (cancel) {
+      const entry = jobs.get(cancel[1]!);
+      if (!entry) return json(res, 404, { error: 'No such job' });
+      entry.abort.abort(new Error('Cancelled'));
+      return json(res, 200, entry.job);
+    }
+    json(res, 404, { error: 'Not found' });
+  };
+
+  const preview: RequestListener = async (req, res) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'Read only' });
+    const root = path.resolve((await loadConfig()).out);
+    let relative: string;
+    try {
+      relative = decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname);
+    } catch {
+      throw new BadRequest('Bad path');
+    }
+    const file = path.join(root, relative);
+    if (relative.includes('\0') || !file.startsWith(root + path.sep)) return json(res, 404, { error: 'Not found' });
+    const info = await stat(file).catch(() => null);
+    if (!info?.isFile()) return json(res, 404, { error: 'Not found' });
+    res.writeHead(200, {
+      'content-type': MIME[path.extname(file).slice(1).toLowerCase()] ?? 'application/octet-stream',
+      'content-length': info.size,
+      'cache-control': 'no-store',
+    });
+    if (req.method === 'HEAD') return void res.end();
+    createReadStream(file).on('error', () => res.destroy()).pipe(res);
+  };
+
+  await listen(preview, port + 1);
+  await listen(panel, port);
+  return `http://127.0.0.1:${port}`;
+}
+
+function listen(handler: RequestListener, port: number): Promise<void> {
+  const hosts = [`127.0.0.1:${port}`, `localhost:${port}`];
+  const server = createServer(async (req, res) => {
+    // The Host check stops DNS rebinding; the Origin check stops other websites,
+    // and cloned pages in the preview, from driving the panel.
+    const origin = req.headers.origin;
+    const foreign = origin !== undefined && !hosts.some((h) => origin === `http://${h}`);
+    const readOnly = req.method === 'GET' || req.method === 'HEAD';
+    if (!hosts.includes(req.headers.host ?? '') || (foreign && !readOnly)) return json(res, 403, { error: 'Forbidden' });
+    res.setHeader('x-content-type-options', 'nosniff');
+    try {
+      await handler(req, res);
+    } catch (e) {
+      if (res.headersSent) res.destroy();
+      else json(res, e instanceof BadRequest ? 400 : 500, { error: (e as Error).message });
+    }
+  });
+  return new Promise((done, fail) => {
+    server.once('error', (e: NodeJS.ErrnoException) =>
+      fail(e.code === 'EADDRINUSE' ? new Error(`Port ${port} is in use. Choose another with --port.`) : e),
+    );
+    server.listen(port, '127.0.0.1', done);
+  });
+}
+
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) throw new BadRequest('Send JSON');
+  let text = '';
+  for await (const chunk of req) {
+    text += chunk;
+    if (text.length > 100_000) throw new BadRequest('Request too large');
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new BadRequest('Invalid JSON');
+  }
+}
+
+function send(res: ServerResponse, status: number, body: string | Buffer, type: string): void {
+  res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' }).end(body);
+}
+const json = (res: ServerResponse, status: number, data: unknown) => send(res, status, JSON.stringify(data), 'application/json');

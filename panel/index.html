@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Site Mimic</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f4f6f5, #131716); --card: light-dark(#fff, #1b211f); --line: light-dark(#d8dedb, #303936);
+    --text: light-dark(#17201d, #e6ece9); --muted: light-dark(#5b6863, #97a5a0);
+    --accent: light-dark(#0b6e4f, #4cc79a); --on-accent: light-dark(#fff, #08251b); --bad: light-dark(#b3261e, #ff9a91);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 32px 20px 64px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; }
+  h1 { font-size: 22px; margin: 0; } h2 { font-size: 16px; margin: 0 0 12px; } h3 { font-size: 15px; margin: 0; overflow-wrap: anywhere; }
+  p { margin: 0; } .muted { color: var(--muted); font-size: 13px; } .bad { color: var(--bad); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+  .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; } .muted, .bad { overflow-wrap: anywhere; } .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .between { justify-content: space-between; }
+  input, select, button { font: inherit; color: inherit; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); padding: 8px 11px; min-height: 40px; }
+  input[type=checkbox] { min-height: 0; width: 17px; height: 17px; accent-color: var(--accent); margin: 0; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button { cursor: pointer; } button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+  button:disabled { opacity: .55; cursor: default; }
+  #url { flex: 1 1 260px; font-size: 17px; }
+  .check { display: flex; gap: 8px; align-items: center; }
+  summary { cursor: pointer; font-weight: 600; }
+  .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; margin: 16px 0; }
+  .field { display: grid; gap: 4px; align-content: start; } .field input, .field select { width: 100%; }
+  .field .check input { width: 17px; }
+  pre { margin: 0; max-height: 220px; overflow: auto; background: var(--bg); border-radius: 7px; padding: 10px 12px; font: 12.5px/1.6 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .templates { display: flex; flex-wrap: wrap; gap: 8px; }
+  .templates button { min-height: 34px; padding: 4px 11px; font-size: 14px; }
+  .templates button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+  iframe { width: 100%; height: 70vh; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Site Mimic</h1><p class="muted">Clone a site into one offline template per layout.</p></header>
+
+  <form id="run" class="card stack">
+    <div class="row">
+      <input id="url" aria-label="Site address" placeholder="example.com" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+      <button class="primary">Clone site</button>
+    </div>
+    <label class="check"><input type="checkbox" id="force"> Overwrite an earlier clone, including any edits to it</label>
+    <details>
+      <summary>Settings</summary>
+      <div class="fields" id="fields"></div>
+      <div class="row">
+        <button type="button" id="save">Save as defaults</button>
+        <button type="button" id="reset">Restore built-in values</button>
+        <span class="muted" id="saved" role="status"></span>
+      </div>
+    </details>
+    <p class="bad" id="error" role="alert" hidden></p>
+  </form>
+
+  <section id="jobs-section" hidden><h2>Runs</h2><div class="stack" id="jobs"></div></section>
+  <section><h2>Cloned sites</h2><div class="stack" id="sites"></div></section>
+  <section id="preview" hidden>
+    <div class="row between" style="margin-bottom:12px"><h2 id="preview-title" style="margin:0"></h2><a id="preview-link" target="_blank" rel="noopener">Open in new tab</a></div>
+    <iframe id="frame" title="Template preview" sandbox="allow-scripts allow-same-origin"></iframe>
+  </section>
+</main>
+<script>
+const FIELDS = [
+  ['render', 'Page loading', { auto: 'Automatic', browser: 'Always use a browser', http: 'Never use a browser' }, 'Automatic uses a browser only when a page needs it.'],
+  ['scripts', 'JavaScript', { auto: 'Automatic', keep: 'Keep', strip: 'Remove' }, 'Automatic removes it from app-style pages, where it breaks offline.'],
+  ['maxPages', 'Page limit', 'number', 'Pages visited to find layouts.'],
+  ['maxDepth', 'Link depth', 'number', 'Clicks away from the home page.'],
+  ['similarity', 'Layout similarity', 'number', '0.1 to 1. Higher gives more templates.'],
+  ['concurrency', 'Parallel requests', 'number', 'Lower is gentler on the site.'],
+  ['delay', 'Delay between pages (ms)', 'number', ''],
+  ['timeout', 'Timeout (ms)', 'number', ''],
+  ['maxAssetMb', 'Largest file (MB)', 'number', ''],
+  ['userAgent', 'User agent', 'text', ''],
+  ['stripTrackers', 'Remove trackers', 'checkbox', 'Analytics, ads and tag managers.'],
+  ['respectRobots', 'Respect robots.txt', 'checkbox', 'Turn off only for sites you may copy.'],
+  ['subdomains', 'Include subdomains', 'checkbox', ''],
+];
+const $ = (id) => document.getElementById(id);
+// Page titles and URLs come from cloned sites, so everything is set as text, never as HTML.
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+async function api(path, method = 'GET', body) {
+  const res = await fetch('/api/' + path, body === undefined ? { method } : { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error);
+  return data;
+}
+const showError = (message) => { $('error').textContent = message || ''; $('error').hidden = !message; };
+const attempt = (fn) => async (event) => {
+  event?.preventDefault();
+  showError('');
+  try { await fn(); } catch (e) { showError(e.message === 'Failed to fetch' ? 'The panel is not running. Start it again with: mimic panel' : e.message); }
+};
+
+for (const [key, label, type, hint] of FIELDS) {
+  let input;
+  if (typeof type === 'object') input = el('select', {}, ...Object.entries(type).map(([value, text]) => el('option', { value, textContent: text })));
+  else input = el('input', { type, ...(type === 'number' ? { step: 'any' } : {}) });
+  input.id = 'f-' + key;
+  const name = el('label', { htmlFor: input.id, textContent: label });
+  const field = type === 'checkbox' ? el('div', { className: 'field' }, el('div', { className: 'check' }, input, name)) : el('div', { className: 'field' }, name, input);
+  if (hint) field.append(el('span', { className: 'muted', textContent: hint }));
+  $('fields').append(field);
+}
+const fill = (config) => FIELDS.forEach(([key, , type]) => { $('f-' + key)[type === 'checkbox' ? 'checked' : 'value'] = config[key]; });
+const readOptions = () => Object.fromEntries(FIELDS.map(([key, label, type]) => {
+  const input = $('f-' + key);
+  if (type === 'checkbox') return [key, input.checked];
+  if (type === 'number') {
+    if (input.value === '') throw new Error(`${label} needs a number`);
+    return [key, Number(input.value)];
+  }
+  return [key, input.value];
+}));
+
+let defaults, previewOrigin, current, timer, lastSites = '';
+const jobNodes = new Map();
+
+function renderJob(job) {
+  let n = jobNodes.get(job.id);
+  if (!n) {
+    n = { title: el('h3', { textContent: job.url }), status: el('p', { className: 'muted' }), log: el('pre'), cancel: el('button', { type: 'button', textContent: 'Cancel' }) };
+    n.log.tabIndex = 0;
+    n.cancel.onclick = attempt(async () => { await api(`jobs/${job.id}/cancel`, 'POST', {}); await refresh(); });
+    n.root = el('article', { className: 'card stack' }, el('div', { className: 'row between' }, el('div', {}, n.title, n.status), n.cancel), n.log);
+    jobNodes.set(job.id, n);
+    $('jobs').prepend(n.root);
+  }
+  const p = job.progress;
+  n.status.textContent = {
+    running: p.phase === 'crawling' ? `Visiting pages: ${p.pages} done, ${p.queued} waiting` : `Building templates: ${p.assets} assets saved`,
+    done: `Done: ${p.pages} pages, ${p.assets} assets`, failed: `Failed: ${job.error}`, cancelled: 'Cancelled',
+  }[job.status];
+  n.status.className = job.status === 'failed' ? 'bad' : 'muted';
+  n.cancel.hidden = job.status !== 'running';
+  const text = job.logs.map((l) => (l.level === 'warn' ? '! ' : '  ') + l.message).join('\n');
+  if (n.log.textContent !== text) {
+    const atEnd = n.log.scrollHeight - n.log.scrollTop - n.log.clientHeight < 30;
+    n.log.textContent = text;
+    if (atEnd) n.log.scrollTop = n.log.scrollHeight;
+  }
+  n.log.hidden = !text;
+}
+
+function preview(site, file) {
+  current = site + '/' + file;
+  const url = `${previewOrigin}/${encodeURIComponent(site)}/${encodeURIComponent(file)}`;
+  $('preview').hidden = false;
+  $('preview-title').textContent = `${site} / ${file}`;
+  $('preview-link').href = url;
+  $('frame').src = url;
+  document.querySelectorAll('.templates button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.key === current));
+  $('preview').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+
+function renderSites(sites) {
+  const key = JSON.stringify(sites);
+  if (key === lastSites) return;
+  lastSites = key;
+  $('sites').replaceChildren(...(sites.length ? sites.map((s) => el('article', { className: 'card stack' },
+    el('div', {}, el('h3', { textContent: s.name }),
+      el('p', { className: 'muted', textContent: `${new Date(s.createdAt).toLocaleString()} · ${s.stats.pages} pages · ${s.stats.assets} assets · ${(s.stats.bytes / 1048576).toFixed(1)} MB` + (s.failedAssets ? ` · ${s.failedAssets} assets not saved` : '') }),
+      el('p', { className: 'muted', textContent: s.dir })),
+    el('div', { className: 'templates' }, ...s.templates.map((t) => {
+      const b = el('button', { type: 'button', textContent: `${t.file} (${t.pages})`, title: `${t.title}\n${t.source}`, onclick: () => preview(s.name, t.file) });
+      b.dataset.key = s.name + '/' + t.file;
+      b.setAttribute('aria-pressed', b.dataset.key === current);
+      return b;
+    })))) : [el('p', { className: 'muted', textContent: 'Nothing here yet. Enter a site address above to make your first clone.' })]));
+}
+
+async function refresh() {
+  clearTimeout(timer);
+  const state = await api('state');
+  previewOrigin = state.previewOrigin;
+  $('jobs-section').hidden = !state.jobs.length;
+  [...state.jobs].reverse().forEach(renderJob);
+  renderSites(state.sites);
+  clearTimeout(timer);
+  if (state.jobs.some((j) => j.status === 'running')) timer = setTimeout(attemptRefresh, 700);
+}
+const attemptRefresh = () => refresh().catch(() => showError('Lost contact with the panel. Start it again with: mimic panel'));
+
+$('run').onsubmit = attempt(async () => {
+  await api('jobs', 'POST', { url: $('url').value, options: readOptions(), force: $('force').checked });
+  await refresh();
+});
+$('save').onclick = attempt(async () => {
+  await api('config', 'PUT', readOptions());
+  $('saved').textContent = 'Saved to mimic.config.json. The command line uses these too.';
+});
+$('reset').onclick = () => { fill(defaults); $('saved').textContent = 'Restored. Save to keep them.'; };
+attempt(async () => {
+  const data = await api('config');
+  defaults = data.defaults;
+  fill(data.config);
+  await refresh();
+})();
+</script>
+</body>
+</html>
