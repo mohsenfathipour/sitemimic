@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0
 
 ### Added
 - Desktop app for Windows, Mac and Linux, for using Site Mimic without a terminal or Node.js. Clones are saved in Site Mimic in your Documents folder.

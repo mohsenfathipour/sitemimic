@@ -25,7 +25,8 @@ asarUnpack:
   - node_modules/playwright/**
   - node_modules/playwright-core/**
 electronLanguages: [en]
-artifactName: Site-Mimic-${version}-${os}-${arch}.${ext}
+# No version, so that links to the latest release keep working.
+artifactName: Site-Mimic-${os}-${arch}.${ext}
 mac:
   category: public.app-category.developer-tools
   icon: assets/icon-mac.png
