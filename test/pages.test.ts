@@ -5,7 +5,9 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { load } from 'cheerio';
+import { chromium } from 'playwright';
 import { DEFAULTS, type Options } from '../src/config.ts';
 import { mimic } from '../src/engine.ts';
 import { OFFLINE } from '../src/fetcher.ts';
@@ -40,6 +42,14 @@ function pageFor(url: URL): string | null {
   if (p === '/copy') return html('About', '<a href="/copy?ref=2">First</a>');
   if (p === '/modules/')
     return html('Modules', '<script type="module" src="/app/main-a1.js"></script><script type="module">import "../app/map-a1.js"</script>');
+  if (p === '/disk/' || p === '/disk/deep/page')
+    return html(
+      `Disk ${p.length > 6 ? 'deep' : 'top'}`,
+      `<script type="module" src="/app/first-a1.js"></script><!-- kept --><script type="module" async src="/app/second-a1.js"></script>
+      <script defer src="/app/plain-a1.js"></script><a href="/disk/deep/page">Deep</a>`,
+    );
+  if (p === '/disk/inline')
+    return html('Inline', '<script type="module">import{state}from"../app/state-a1.js";document.body.dataset.done=state.length</script>');
   if (p === '/widget') return html('Widget', '');
   if (p === '/blog/') return html('Blog', Array.from({ length: 12 }, (_, i) => `<a href="post-${i}">${word(i)}</a>`).join(''));
   if (post && Number(post[1]) < 12)
@@ -69,6 +79,12 @@ const w=new URL("worker-a1.js",import.meta.url),s="./not-a-file.js";`,
   '/app/lazy-a1.js': 'import{a}from"./shared-a1.js";export default a;',
   '/app/map-a1.js': 'export const map=1;',
   '/app/worker-a1.js': 'postMessage(1)',
+  '/app/first-a1.js': 'import{state}from"./state-a1.js";state.push("first");',
+  '/app/second-a1.js': `const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["./later-a1.js"])))=>i.map(i=>d[i]);
+import{state}from"./state-a1.js";state.push("second");import("./later-a1.js").then(m=>m.default(new URL("/img/logo.png",import.meta.url).href));`,
+  '/app/state-a1.js': 'export const state=window.state=[];',
+  '/app/later-a1.js': 'import{state}from"./state-a1.js";export default u=>{state.push("later");document.body.dataset.done=u}',
+  '/app/plain-a1.js': 'window.state.push("plain")',
 };
 
 const options = (o: Partial<Options> = {}): Options => ({
@@ -312,6 +328,31 @@ test('scripts bring the scripts they load later', async () => {
   const $ = load(await readFile(path.join(dir, pages[0]!), 'utf8'));
   const [inline] = /"[^"]+map-a1\.js"/.exec($('script:not([src])').text()) ?? [];
   assert.equal(path.join(dir, path.dirname(pages[0]!), inline!.slice(1, -1)), path.join(dir, 'assets/js/map-a1.js'));
+});
+
+test('pages work when opened from the folder', async () => {
+  const { out } = await inFolder('disk');
+  const { dir, manifest } = await mimic(`${origin}/disk/`, options({ out, name: 'disk', alsoVisit: ['/disk/inline'] }), false);
+  assert.equal(manifest.stats.pages, 3);
+  const bundles = (await readdir(path.join(dir, 'assets/js'))).filter((f) => f.includes('.bundle-'));
+  assert.equal(bundles.length, 2, 'pages with the same scripts share a file');
+  const browser = await chromium.launch();
+  try {
+    for (const { file } of manifest.templates) {
+      const page = await browser.newPage();
+      const errors: string[] = [];
+      page.on('console', (m) => void (m.type() === 'error' && errors.push(m.text())));
+      await page.goto(pathToFileURL(path.join(dir, file)).href);
+      await page.waitForSelector('[data-done]');
+      assert.deepEqual(errors, []);
+      if (file.includes('inline')) continue;
+      assert.deepEqual(await page.evaluate('state'), ['first', 'second', 'plain', 'later']);
+      assert.equal(await page.getAttribute('body', 'data-done'), pathToFileURL(path.join(dir, 'assets/img/logo.png')).href);
+      assert.match(await readFile(path.join(dir, file), 'utf8'), /<!-- kept -->/);
+    }
+  } finally {
+    await browser.close();
+  }
 });
 
 test('waits for a lost connection, and tries dropped pages again at the end', async (t) => {

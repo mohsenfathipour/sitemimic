@@ -3,6 +3,7 @@ import { access, constants, cp, mkdir, readdir, rename, rm, writeFile } from 'no
 import path from 'node:path';
 import { type Access, accessKinds, isPrivate, isRisky, NO_ACCESS } from './access.ts';
 import { AssetStore } from './assets.ts';
+import { bundleModules } from './bundle.ts';
 import type { Options } from './config.ts';
 import { type Crawl, crawlSite, type Page } from './crawl.ts';
 import { type FetchedPage, Fetcher } from './fetcher.ts';
@@ -290,6 +291,14 @@ export async function mimic(
       await cp(files, built, { recursive: true, mode: constants.COPYFILE_FICLONE });
       for (const file of assetStore.leftovers) await rm(path.join(built, file), { force: true });
     }
+
+    const needServer = await bundleModules(
+      built,
+      templates.map((t) => t.file),
+      options.concurrency,
+      signal,
+    );
+    if (needServer) log(`${needServer} page(s) have scripts that only run from the panel or a web server, not from the folder`, 'warn');
 
     if (options.thumbnails) {
       // With every page saved, one picture for the list of sites is enough.

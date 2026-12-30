@@ -198,7 +198,7 @@ For a missing layout, raise or remove `--max-pages`. For missing content, try `-
 On app-style sites (React, Vue, Next.js), scripts are removed because they usually break without their server. Try `--scripts keep`.
 
 **Is everything available offline?**
-Almost. Files that could not be downloaded keep their live address and are listed in `mimic.json`. Embedded frames such as YouTube need a connection, and files that only JavaScript requests are not saved.
+Almost. Files that could not be downloaded keep their live address and are listed in `mimic.json`. Embedded frames such as YouTube need a connection, and files whose names a script builds while running are not saved. Pages open straight from the folder; a few with unusual scripts need the panel or a web server, and the run says how many.
 
 **Why do some links go to `#`?**
 Their page was not saved, so there is no local file to open. Raise or remove `--max-pages`, or use `--save pages` to save them all. The original address is kept in `data-mimic-href`. Forms are disconnected too, so a copy never submits to the live site.
