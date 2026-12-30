@@ -42,6 +42,7 @@ function pageFor(url: URL): string | null {
   if (p === '/copy') return html('About', '<a href="/copy?ref=2">First</a>');
   if (p === '/modules/')
     return html('Modules', '<script type="module" src="/app/main-a1.js"></script><script type="module">import "../app/map-a1.js"</script>');
+  if (p === '/names/') return html('Names', '<i></i><i></i><script src="/app/names-a1.js"></script>');
   if (p === '/disk/' || p === '/disk/deep/page')
     return html(
       `Disk ${p.length > 6 ? 'deep' : 'top'}`,
@@ -84,6 +85,10 @@ const w=new URL("worker-a1.js",import.meta.url),s="./not-a-file.js";`,
 import{state}from"./state-a1.js";state.push("second");import("./later-a1.js").then(m=>m.default(new URL("/img/logo.png",import.meta.url).href));`,
   '/app/state-a1.js': 'export const state=window.state=[];',
   '/app/later-a1.js': 'import{state}from"./state-a1.js";export default u=>{state.push("later");document.body.dataset.done=u}',
+  '/app/names-a1.js': `const n=["one","two"];document.querySelectorAll("i").forEach((e,i)=>{const m=new Image();m.src="../img/made/"+n[i]+".png";e.append(m)});
+const l=document.createElement("link");l.rel="stylesheet";l.href="themes/"+n[0]+".css";document.head.append(l);
+new Image().src="../img/made/gone.png";new Image().src="../img/lo"+"go.png";fetch("../about").catch(()=>{});fetch("../../../../etc/x.json").catch(()=>{});
+fetch("../img/post.png",{method:"POST"}).catch(()=>{});`,
   '/app/plain-a1.js': 'window.state.push("plain")',
 };
 
@@ -130,6 +135,8 @@ before(async () => {
     const send = (type: string, body: string) => void res.writeHead(200, { 'content-type': type }).end(body);
     if (url.pathname === '/old') return void res.writeHead(301, { location: '/about' }).end();
     if (url.pathname === '/css/site.css') return send('text/css', '@font-face{src:url(../fonts/f.woff2)} .x{background:url(/img/bg.png)}');
+    if (url.pathname === '/img/made/gone.png') return void res.writeHead(404).end();
+    if (url.pathname === '/names/themes/one.css') return send('text/css', '.t{background:url(../../img/theme.png)}');
     if (url.pathname.startsWith('/img/')) return send('image/png', url.pathname);
     if (url.pathname === '/fonts/f.woff2') return send('font/woff2', 'font');
     if (MODULES[url.pathname]) return send('text/javascript', MODULES[url.pathname]!);
@@ -353,6 +360,31 @@ test('pages work when opened from the folder', async () => {
   } finally {
     await browser.close();
   }
+});
+
+test('running scripts finds the files they name', async () => {
+  const { out } = await inFolder('names');
+  for (const save of ['pages', 'templates'] as const) {
+    requests = [];
+    const settings = options({ out, save, name: save, runScripts: true });
+    const { dir, manifest } = await mimic(`${origin}/names/`, settings, false);
+    const page = path.dirname(path.join(dir, manifest.templates[0]!.file));
+    if (save === 'templates') {
+      // The page sits at the top, so "../" leads out of the clone and is left alone.
+      await assert.rejects(access(path.join(page, '../img/made/one.png')));
+    } else {
+      for (const file of ['one', 'two']) await access(path.join(page, `../img/made/${file}.png`));
+      await access(path.join(page, '../img/logo.png'));
+      assert.equal(requests.filter((r) => r === '/img/logo.png').length, 1, 'a file that was already saved is copied');
+    }
+    const css = await readFile(path.join(page, 'themes/one.css'), 'utf8');
+    await access(path.join(page, 'themes', /url\("([^"]+)"\)/.exec(css)![1]!));
+    assert.deepEqual(manifest.failedAssets, []);
+    assert.ok(!requests.includes('/about') && !requests.some((r) => r.includes('x.json') || r.includes('post.png')));
+  }
+  const { manifest } = await mimic(`${origin}/names/`, options({ out, name: 'off' }), false);
+  await assert.rejects(access(path.join(out, 'off', 'names/themes/one.css')));
+  assert.equal(manifest.options.runScripts, false);
 });
 
 test('waits for a lost connection, and tries dropped pages again at the end', async (t) => {

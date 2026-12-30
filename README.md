@@ -140,6 +140,7 @@ The panel's Settings page saves your defaults to `mimic.config.json` in the curr
 | `--proxy` | none | HTTP proxy, such as `http://proxy.example.com:8080` |
 | `--render` | `auto` | `auto`, `browser` or `http` |
 | `--scripts` | `auto` | `auto`, `keep` or `strip` JavaScript |
+| `--run-scripts` | off | Open the finished pages in a browser and save the files their scripts ask for. Much slower. |
 | `--similarity` | `0.65` | How alike pages must be to share a template, from 0.1 to 1 |
 | `--max-asset-mb` | `25` | Largest file to save |
 | `--max-total-mb` | none | Stop saving images, fonts and media after this much |
@@ -198,7 +199,7 @@ For a missing layout, raise or remove `--max-pages`. For missing content, try `-
 On app-style sites (React, Vue, Next.js), scripts are removed because they usually break without their server. Try `--scripts keep`.
 
 **Is everything available offline?**
-Almost. Files that could not be downloaded keep their live address and are listed in `mimic.json`. Embedded frames such as YouTube need a connection, and files whose names a script builds while running are not saved. Pages open straight from the folder; a few with unusual scripts need the panel or a web server, and the run says how many.
+Almost. Files that could not be downloaded keep their live address and are listed in `mimic.json`. Embedded frames such as YouTube need a connection, and files whose names a script builds while running are saved only with `--run-scripts`. Pages open straight from the folder; a few with unusual scripts need the panel or a web server, and the run says how many.
 
 **Why do some links go to `#`?**
 Their page was not saved, so there is no local file to open. Raise or remove `--max-pages`, or use `--save pages` to save them all. The original address is kept in `data-mimic-href`. Forms are disconnected too, so a copy never submits to the live site.

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { access, constants, cp, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { access, constants, cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { type Access, accessKinds, isPrivate, isRisky, NO_ACCESS } from './access.ts';
 import { AssetStore } from './assets.ts';
@@ -12,6 +12,7 @@ import { groupLayouts, nameLayouts } from './layout.ts';
 import { Pace, runWorkers } from './pace.ts';
 import { extractPartials, type Partial as SharedPart } from './partials.ts';
 import { PageFiles } from './paths.ts';
+import { saveRequested } from './requested.ts';
 import { getUnfinished, lock, PageStore, partialDir, projectDir, type SavedPage, unlock, writeRun } from './store.ts';
 import { buildTemplate, type Links } from './template.ts';
 import type { Trap } from './traps.ts';
@@ -20,7 +21,7 @@ import { canonical, inScope, looksLikePage, pageKey, sameSite, sectionOf, siteDi
 const THUMBNAILS = '.thumbnails';
 
 export interface Progress {
-  phase: 'crawling' | 'building' | 'capturing' | 'done';
+  phase: 'crawling' | 'building' | 'checking' | 'capturing' | 'done';
   /** Progress within the phase. While crawling, the total grows as links are found. */
   done: number;
   total: number;
@@ -299,6 +300,31 @@ export async function mimic(
       signal,
     );
     if (needServer) log(`${needServer} page(s) have scripts that only run from the panel or a web server, not from the folder`, 'warn');
+
+    if (options.runScripts) {
+      const all = await Promise.all(
+        templates.map(async (t) => ((await readFile(path.join(built, t.file), 'utf8')).includes('<script') ? t : null)),
+      );
+      const pages = all.filter((t) => t !== null);
+      done = 0;
+      total = pages.length;
+      pace = new Pace();
+      report('checking');
+      assetStore.moveTo(built);
+      const count = await saveRequested({
+        root: built,
+        pages,
+        fetcher,
+        assets: assetStore,
+        concurrency: options.concurrency,
+        signal,
+        isAllowed: (url) => sameSite(url, site, options.subdomains) && !(isLoggedIn && isRisky(url)),
+        onDone: () => finished('checking'),
+      });
+      signal.throwIfAborted();
+      if (count === null) log('Scripts were not run, because no browser could be started', 'warn');
+      else log(`${count} more file(s) found by running scripts`, 'info');
+    }
 
     if (options.thumbnails) {
       // With every page saved, one picture for the list of sites is enough.

@@ -87,6 +87,12 @@ const SETTINGS = [
         { set: { images: 'Images', fonts: 'Fonts', media: 'Video and audio', other: 'Other files' } },
         'These need a connection to show.',
       ],
+      [
+        'runScripts',
+        'Run scripts to find more files',
+        'checkbox',
+        'Opens each finished page in a browser and saves what its scripts ask for. Makes a clone much slower.',
+      ],
       ['stripTrackers', 'Remove trackers', 'checkbox', 'Analytics, ads and tag managers.'],
       ['format', 'Format HTML and CSS', 'checkbox', 'Indents the code so it is easy to edit.'],
       ['thumbnails', 'Take thumbnails', 'checkbox', 'Screenshots shown in this panel.'],
@@ -719,7 +725,8 @@ const views = {
       const seconds = ((running ? Date.now() : Date.parse(job.finishedAt)) - Date.parse(job.startedAt)) / 1000;
       const stoppedRun = running ? undefined : state.unfinished.find((u) => u.name === job.name);
       const visiting = p.phase === 'crawling';
-      const step = { crawling: 1, building: 2, capturing: 3, done: 3 }[p.phase];
+      const steps = ['crawling', 'building', job.options.runScripts && 'checking', job.options.thumbnails && 'capturing'].filter(Boolean);
+      const step = p.phase === 'done' ? steps.length : steps.indexOf(p.phase) + 1;
       n.notice.hidden = !job.notice;
       n.notice.textContent = job.notice ?? '';
       // Added once, so that it stays open while the page refreshes.
@@ -737,7 +744,7 @@ const views = {
       );
       n.facts.replaceChildren(
         ...facts([
-          ['Step', running ? `${step} of ${job.options.thumbnails ? 3 : 2}` : null],
+          ['Step', running ? `${step} of ${steps.length}` : null],
           ['Pages found', p.found],
           [
             job.options.save === 'pages' ? 'Pages built' : 'Templates built',
@@ -755,6 +762,7 @@ const views = {
           ? {
               crawling: `Visiting pages, ${p.done} of ${p.total}`,
               building: `Building ${job.options.save === 'pages' ? 'pages' : 'templates'}, ${p.done} of ${p.total}`,
+              checking: `Running scripts, ${p.done} of ${p.total}`,
               capturing: `Taking screenshots, ${p.done} of ${p.total}`,
               done: 'Finishing',
             }[p.phase]

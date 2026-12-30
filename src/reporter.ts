@@ -25,6 +25,7 @@ const describe = (p: Progress) =>
   ({
     crawling: `Visiting pages  ${p.done}/${p.total}${p.found > p.total ? ` (${p.found} found)` : ''}`,
     building: `Building pages  ${p.done}/${p.total}, ${p.assets} files`,
+    checking: `Running scripts  ${p.done}/${p.total}, ${p.assets} files`,
     capturing: `Taking screenshots  ${p.done}/${p.total}`,
     done: 'Finishing',
   })[p.phase] + (p.secondsLeft ? `, about ${duration(p.secondsLeft)} left` : '');

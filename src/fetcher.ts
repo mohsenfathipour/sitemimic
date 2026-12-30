@@ -263,6 +263,20 @@ export class Fetcher {
     await context.close();
   }
 
+  /** A browser window for the finished clone, without a network. Null when there is no browser. */
+  async localContext(): Promise<BrowserContext | null> {
+    await this.getContext().catch(() => null);
+    const browser = await this.browser?.catch(() => null);
+    return browser?.newContext({ offline: true, viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' }) ?? null;
+  }
+
+  /** Opens a page and scrolls through it, so that its scripts load what they need. */
+  async visit(page: Page, url: string): Promise<void> {
+    await page.goto(url, { waitUntil: 'load', timeout: this.options.timeout });
+    await page.evaluate(scrollThrough);
+    await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+  }
+
   private getContext(): Promise<BrowserContext | null> {
     return (this.context ??= this.launch());
   }

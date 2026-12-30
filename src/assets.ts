@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, constants, copyFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { AssetKind, Options } from './config.ts';
-import type { Fetched, Fetcher } from './fetcher.ts';
+import { type Fetched, type Fetcher, HttpError } from './fetcher.ts';
 import { prettify } from './format.ts';
 import { readLines, writeLines } from './store.ts';
 import { resolve } from './url.ts';
@@ -99,6 +99,67 @@ export class AssetStore {
       this.names.add(file.local.toLowerCase());
       this.byHash.set(file.hash, file.local);
     }
+  }
+
+  /** Saves further files in `root`, which holds a copy of everything so far. They are not kept for a later run. */
+  moveTo(root: string): void {
+    this.root = root;
+    this.index = undefined;
+  }
+
+  /** Saves a file at a given path. Returns false if there is no such file, or the options say to leave it. */
+  async place(url: string, target: string): Promise<boolean> {
+    const known = await this.byUrl.get(url);
+    // The links in a stylesheet or script depend on where it is, so those are saved again.
+    if (known && !/\.(css|m?js)$/i.test(known)) {
+      const to = path.join(this.root, target);
+      await mkdir(path.dirname(to), { recursive: true });
+      await copyFile(path.join(this.root, known), to, constants.COPYFILE_FICLONE);
+      return true;
+    }
+    const ext = path.extname(target).slice(1).toLowerCase();
+    const folder = FOLDERS.find(([, , e]) => e.test(ext))?.[0] ?? 'other';
+    let file: Fetched | null;
+    try {
+      file = await this.download(url, folder);
+      if (file && this.isUnwanted(folder, file.body.length)) {
+        this.stats.skipped++;
+        file = null;
+      }
+    } catch (e) {
+      // Scripts often ask for files that the live site does not have either.
+      if (!(e instanceof HttpError)) this.stats.failed.push({ url, error: (e as Error).message });
+      return false;
+    }
+    if (!file) return false;
+    const { body, url: base } = file;
+    this.spent += body.length;
+    this.names.add(target.toLowerCase());
+    const dir = path.posix.dirname(target).replace(/^\.$/, '');
+    await this.write(target, async () => {
+      if (folder === 'css') return this.stylesheet(body.toString('utf8'), base, dir);
+      return folder === 'js' ? this.script(body.toString('utf8'), base, dir) : body;
+    });
+    await this.drain();
+    return true;
+  }
+
+  /** Fetches a file, or returns null if the options say to leave files of this kind. */
+  private async download(url: string, folder?: string): Promise<Fetched | null> {
+    await this.acquire();
+    let file: Fetched;
+    try {
+      // Checked before downloading when the name already gives the kind away.
+      if (folder && this.isUnwanted(folder)) {
+        this.stats.skipped++;
+        return null;
+      }
+      file = await this.fetcher.get(url, this.options.maxAssetMb * MB);
+    } finally {
+      this.release();
+    }
+    if (/^text\/html/i.test(file.contentType)) throw new HttpError('Got an HTML page instead of a file');
+    return file;
   }
 
   /** Paths of files from an earlier run that nothing refers to any more. */
@@ -206,24 +267,14 @@ export class AssetStore {
     const urlFolder = FOLDERS.find(([, , ext]) => ext.test(urlExt))?.[0];
     const kept = this.stored.get(url);
     if (kept && (!this.unused.has(kept.local) || !this.isUnwanted(kept.local.split('/')[1]!, kept.bytes))) return this.reuse(kept.local);
-    let file: Fetched;
+    let file: Fetched | null;
     try {
-      await this.acquire();
-      try {
-        // Checked before downloading when the name already gives the kind away.
-        if (urlFolder && this.isUnwanted(urlFolder)) {
-          this.stats.skipped++;
-          return null;
-        }
-        file = await this.fetcher.get(url, this.options.maxAssetMb * MB);
-      } finally {
-        this.release();
-      }
-      if (/^text\/html/i.test(file.contentType)) throw new Error('Got an HTML page instead of a file');
+      file = await this.download(url, urlFolder);
     } catch (e) {
       this.stats.failed.push({ url, error: (e as Error).message });
       return null;
     }
+    if (!file) return null;
 
     const type = file.contentType.split(';')[0]!.trim().toLowerCase();
     const ext = urlFolder ? urlExt : (EXT_BY_TYPE[type] ?? urlExt);
@@ -293,8 +344,8 @@ export class AssetStore {
     return task;
   }
 
-  private async stylesheet(text: string, url: string): Promise<string> {
-    const css = await this.css(text, url, 'assets/css');
+  private async stylesheet(text: string, url: string, dir = 'assets/css'): Promise<string> {
+    const css = await this.css(text, url, dir);
     return this.options.format ? prettify(css, 'css') : css;
   }
 

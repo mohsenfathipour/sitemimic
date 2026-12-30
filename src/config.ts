@@ -53,6 +53,8 @@ export interface Options {
   stripTrackers: boolean;
   /** Pretty-print HTML and CSS. */
   format: boolean;
+  /** Open the finished pages in a browser and save the files their scripts ask for. */
+  runScripts: boolean;
   /** Take a screenshot of each template for the panel. */
   thumbnails: boolean;
   userAgent: string;
@@ -89,6 +91,7 @@ export const DEFAULTS: Options = {
   trapGuard: true,
   stripTrackers: true,
   format: true,
+  runScripts: false,
   thumbnails: true,
   userAgent: 'Mozilla/5.0 (compatible; SiteMimic/1.0)',
   out: 'mimics',
