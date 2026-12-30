@@ -86,16 +86,6 @@ main:focus {
   text-decoration: none;
   white-space: nowrap;
 }
-.brand svg {
-  width: 22px;
-}
-.mark-back {
-  fill: var(--accent);
-}
-.mark-front {
-  fill: var(--accent);
-  opacity: 0.5;
-}
 .sidebar nav {
   display: grid;
   gap: 2px;

@@ -72,7 +72,17 @@ after(async () => {
 });
 
 test('serves the panel and lists only real clones', async () => {
-  for (const file of ['/', '/app.js', '/app.css']) assert.equal((await fetch(base + file)).status, 200);
+  for (const file of [
+    '/',
+    '/app.js',
+    '/app.css',
+    '/manifest.json',
+    '/icons/mark.svg',
+    '/icons/favicon.svg',
+    '/icons/icon.svg',
+    '/icons/icon-1024.png',
+  ])
+    assert.equal((await fetch(base + file)).status, 200);
   const state = (await (await fetch(`${base}/api/state`)).json()) as any;
   assert.deepEqual(
     state.sites.map((s: any) => s.name),

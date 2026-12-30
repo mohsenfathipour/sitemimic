@@ -1,27 +1,32 @@
-# Site Mimic
+<p align="center">
+  <img src="panel/icons/icon.svg" width="80" height="80" alt="Site Mimic logo">
+</p>
 
-Clones a website into a clean, offline theme. It visits the site, groups pages that share a layout, and saves **one HTML template per layout** with its CSS, JavaScript, images and fonts. Trackers are removed.
+<h1 align="center">Site Mimic</h1>
 
-Use it on sites you own or have permission to copy.
+<p align="center">
+  <b>Turn a website into a clean, offline theme.</b><br>
+  One HTML template per layout, from the command line or a local web panel.
+</p>
 
-## Install
+<p align="center">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-6366f1"></a>
+  <img alt="Node.js 22.18+" src="https://img.shields.io/badge/node-22.18%2B-3c873a">
+  <a href="https://github.com/mohsenfathipour/sitemimic/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/mohsenfathipour/sitemimic/actions/workflows/ci.yml/badge.svg"></a>
+</p>
 
-Needs Node.js 22.18 or later.
+![Site Mimic showing a cloned bookshop: three templates with thumbnails, and a desktop preview of the home page](docs/screenshots/templates.png)
 
-```sh
-npm install
-npx playwright install chromium   # for sites that need JavaScript; an installed Chrome also works
-npm link                          # makes the `mimic` command available
-```
+Tools like HTTrack save every page of a site. Site Mimic visits the site, works out which pages share a layout, and keeps one tidy template for each. A blog with 200 posts becomes a single `blog-post.html`, with its CSS, JavaScript, images and fonts beside it.
 
-## Use
+Use it for redesigns, migrations and backups of sites you own or have permission to copy.
 
-```sh
-mimic example.com        # clone into ./mimics/example.com
-mimic panel              # web panel at http://127.0.0.1:4321
-mimic list               # sites you have cloned
-mimic zip example.com    # save a clone as a ZIP file
-mimic --help             # all options
+## What you can do
+
+### Clone a site with one command
+
+```bash
+mimic example.com
 ```
 
 ```
@@ -34,36 +39,98 @@ mimics/example.com/
 └── mimic.json           which pages each template covers, and anything that failed
 ```
 
-A second clone of the same site is refused unless you pass `--force`, because it would replace your edits.
+Links between pages point to the right template, trackers are removed, and the HTML and CSS are formatted so they are easy to edit. Pages that need JavaScript are opened in a headless browser automatically.
+
+### Run it from a web panel
+
+`mimic panel` opens a panel on your own machine. Start a clone, follow it live and cancel it if you need to.
+
+![Runs page: a clone in progress with a progress bar and a list of fetched pages](docs/screenshots/runs.png)
+
+### Browse and export your clones
+
+Every clone is listed with a thumbnail. Open one to preview its templates at desktop, tablet and mobile widths, see which pages each template covers, or download everything as a ZIP file.
+
+![Sites page: three cloned sites with thumbnails, template counts and sizes](docs/screenshots/sites.png)
+
+## Install
+
+You need Node.js 22.18 or newer.
+
+```bash
+git clone https://github.com/mohsenfathipour/sitemimic.git
+cd sitemimic
+npm install
+npx playwright install chromium
+npm link
+```
+
+Chromium is used for pages that need JavaScript and for thumbnails. If Google Chrome is installed, you can skip that step. `npm link` makes the `mimic` command available everywhere.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `mimic <url>` | Clone a site into `./mimics/<site>` |
+| `mimic panel` | Open the web panel at `http://127.0.0.1:4321` |
+| `mimic list` | List the sites you have cloned |
+| `mimic zip <site>` | Save a clone as a ZIP file |
+| `mimic --help` | Show every option |
+
+A second clone of the same site is refused unless you add `--force`, because it would replace your edits.
 
 For scripts, `--json` prints the full result and `--quiet` prints only the output folder. The exit code is 0 on success, 1 on failure and 130 when cancelled.
 
-## Settings
+## Configuration
 
-The panel's Settings page writes `mimic.config.json` in the current folder. The command line reads the same file, and flags override it.
+The panel's Settings page saves to `mimic.config.json` in the current folder. The command line reads the same file, and flags override it.
 
-| Problem | Try |
-| --- | --- |
-| Different layouts were merged | Raise `--similarity` (for example `0.8`) |
-| Too many near-identical templates | Lower `--similarity` (for example `0.5`) |
-| A layout is missing | Raise `--max-pages` or `--max-depth` |
-| Content is missing | `--render browser` |
-| Menus or sliders do not work | `--scripts keep` |
+| Flag | Default | Meaning |
+|---|---|---|
+| `--max-pages` | `100` | Pages to visit |
+| `--max-depth` | `5` | Links to follow from the home page |
+| `--concurrency` | `4` | Parallel page requests |
+| `--delay` | `200` | Milliseconds between page requests |
+| `--render` | `auto` | `auto`, `browser` or `http` |
+| `--scripts` | `auto` | `auto`, `keep` or `strip` JavaScript |
+| `--similarity` | `0.65` | How alike pages must be to share a template, from 0.1 to 1 |
+| `--max-asset-mb` | `25` | Largest file to save |
+| `--ignore-robots` | off | Ignore `robots.txt`. Only for sites you may copy. |
 
-## Good to know
+## Security
 
-- Templates are complete pages. Files in `partials/` are copies for reuse in a CMS or framework, and their paths are relative to the main folder.
-- Links go to the template that stands in for the target page. Unknown targets become `#`, with the original in `data-mimic-href`.
-- Forms are disconnected so a copy never submits to the live site. The original is in `data-mimic-action`.
-- App-style pages (React, Vue, Next.js) are saved as rendered HTML without their scripts.
-- Files that only JavaScript requests are not saved. Embedded frames such as YouTube still need a connection.
-- Browsers block JavaScript modules in files opened from disk. Use the panel's preview for those sites.
-- Sites behind a login or bot protection are not supported.
+The panel has no login. It listens only on `127.0.0.1` and refuses requests from other websites, so do not expose it through a proxy. Previews run on a separate port, which keeps scripts in cloned pages away from the panel.
 
-## Develop
+## FAQ
 
-```sh
+**Different layouts were merged, or one layout was split. What can I do?**
+Raise `--similarity` (for example `0.8`) to split more, or lower it (for example `0.5`) to merge more.
+
+**A layout or some content is missing.**
+For a missing layout, raise `--max-pages` or `--max-depth`. For missing content, try `--render browser`.
+
+**Why do menus or sliders not work?**
+On app-style sites (React, Vue, Next.js), scripts are removed because they usually break without their server. Try `--scripts keep`.
+
+**Is everything available offline?**
+Almost. Files that could not be downloaded keep their live address and are listed in `mimic.json`. Embedded frames such as YouTube need a connection, and files that only JavaScript requests are not saved.
+
+**Why do some links go to `#`?**
+Their page was not visited and no similar page was found. The original address is kept in `data-mimic-href`. Forms are disconnected too, so a copy never submits to the live site.
+
+**Does it work on sites that need a login?**
+No. Sites behind a login or bot protection are not supported.
+
+## Contributing
+
+Issues and pull requests are welcome.
+
+```bash
 npm run dev -- example.com   # run from source
 npm run check                # lint, types and tests
 npm run fix                  # apply formatting and safe lint fixes
 ```
+
+## License
+
+[MIT](LICENSE)

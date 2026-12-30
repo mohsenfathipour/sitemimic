@@ -9,7 +9,16 @@ import { deleteSite, getSite, listSites, zipSite } from './sites.ts';
 import { siteDir, startUrls } from './url.ts';
 
 const PANEL_DIR = path.join(import.meta.dirname, '..', 'panel');
-const PANEL_FILES: Record<string, string> = { '/': 'index.html', '/app.css': 'app.css', '/app.js': 'app.js' };
+const PANEL_FILES: Record<string, string> = {
+  '/': 'index.html',
+  '/app.css': 'app.css',
+  '/app.js': 'app.js',
+  '/manifest.json': 'manifest.json',
+  '/icons/mark.svg': 'icons/mark.svg',
+  '/icons/favicon.svg': 'icons/favicon.svg',
+  '/icons/icon.svg': 'icons/icon.svg',
+  '/icons/icon-1024.png': 'icons/icon-1024.png',
+};
 const MIME: Record<string, string> = {
   html: 'text/html; charset=utf-8',
   css: 'text/css; charset=utf-8',
@@ -121,7 +130,7 @@ export async function startPanel(port: number): Promise<string> {
     if (asset) {
       res.setHeader(
         'content-security-policy',
-        `default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-src ${previewOrigin}; img-src 'self' data: ${previewOrigin}; base-uri 'none'; frame-ancestors 'none'`,
+        `default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; manifest-src 'self'; frame-src ${previewOrigin}; img-src 'self' data: ${previewOrigin}; base-uri 'none'; frame-ancestors 'none'`,
       );
       return send(res, 200, await readFile(path.join(PANEL_DIR, asset)), MIME[path.extname(asset).slice(1)]!);
     }
