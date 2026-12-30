@@ -1,6 +1,6 @@
 {
   "name": "sitemimic",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Clone a website into a clean, offline theme: one HTML template per layout.",
   "type": "module",
   "bin": {

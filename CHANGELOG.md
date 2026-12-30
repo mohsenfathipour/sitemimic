@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.5.0
+
+After updating, run `npm install`: this version has a new dependency, esbuild.
 
 ### Added
 - The panel says when Site Mimic was updated and the panel needs a restart.
