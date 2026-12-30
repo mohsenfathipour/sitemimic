@@ -119,6 +119,9 @@ export async function buildTemplate(page: TemplateInput, options: Options, asset
   $('style').each((_, el) => {
     jobs.push(assets.css($(el).text(), base, dir).then((v) => $(el).text(v)));
   });
+  $('script[type="module"]:not([src])').each((_, el) => {
+    jobs.push(assets.script($(el).text(), base, dir).then((v) => $(el).text(v)));
+  });
   $('[style*="url("]').each((_, el) => {
     jobs.push(assets.css($(el).attr('style')!, base, dir).then((v) => $(el).attr('style', v)));
   });

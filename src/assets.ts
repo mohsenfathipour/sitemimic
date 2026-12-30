@@ -38,6 +38,10 @@ const EXT_BY_TYPE: Record<string, string> = {
 const KIND_BY_FOLDER: Record<string, AssetKind> = { img: 'images', fonts: 'fonts', media: 'media', other: 'other' };
 const MB = 1024 * 1024;
 
+/** Files that a module names: static and dynamic imports, new URL(…, import.meta.url), and Vite's list of files to preload. */
+const MODULE_REFS =
+  /(?<![\w$.])(?:import|export)\s*(?:[^"'`;()=]{0,5000}?\bfrom\s*)?(?<q1>["'])(?<fixed>[^"'\n]+)\k<q1>|(?<![\w$.])import\(\s*(?:\/\*[^*]*\*\/\s*)*(?<q2>["'`])(?<lazy>[^"'`$\n]+)\k<q2>|\bnew URL\(\s*(?<q3>["'`])(?<file>[^"'`$\n]+)\k<q3>\s*,\s*import\.meta\.url\s*\)|\b__vite__mapDeps\s*=[^[\]]{0,300}\[(?<list>[^\]]*)\]/g;
+
 export interface AssetStats {
   saved: number;
   bytes: number;
@@ -46,7 +50,7 @@ export interface AssetStats {
   failed: { url: string; error: string }[];
 }
 
-/** A file kept from an earlier run. Stylesheets are not kept: the files they point to may be missing. */
+/** A file kept from an earlier run. Stylesheets and scripts that import others are not kept: the files they point to may be missing. */
 interface StoredFile {
   url: string;
   local: string;
@@ -150,7 +154,39 @@ export class AssetStore {
     return result + text.slice(at);
   }
 
-  /** Waits for files that are still being written, including nested stylesheets. */
+  /** Saves the files that a module loads by itself, and points the module at them. Names of packages are left alone. */
+  async script(text: string, base: string, fromDir = ''): Promise<string> {
+    const local = async (ref: string) => {
+      const out = await this.localize(ref, base, fromDir);
+      return /^([a-z][a-z\d+.-]*:|\.\.?\/)/i.test(out) ? out : `./${out}`;
+    };
+    const isAddress = (ref: string) => /^(\.{0,2}\/|https?:)/.test(ref) && !ref.endsWith('/');
+    const edits: { at: number; length: number; out: Promise<string> }[] = [];
+    for (const m of text.matchAll(MODULE_REFS)) {
+      const { fixed, lazy, file, list } = m.groups!;
+      if (list !== undefined) {
+        const start = m.index + m[0].length - 1 - list.length;
+        for (const item of list.matchAll(/["'](\.{1,2}\/[^"']+)["']/g)) {
+          edits.push({ at: start + item.index + 1, length: item[1]!.length, out: local(item[1]!) });
+        }
+        continue;
+      }
+      const ref = (fixed ?? lazy ?? file)!;
+      // Only new URL() reads a plain name as a file; an import reads it as a package.
+      if (!isAddress(ref) && !(file && /^[\w-][^:]*\.\w+$/.test(file))) continue;
+      const at = file ? m[0].indexOf(ref, m[0].indexOf('(')) : m[0].lastIndexOf(ref);
+      edits.push({ at: m.index + at, length: ref.length, out: local(ref) });
+    }
+    let result = '';
+    let end = 0;
+    for (const { at, length, out } of edits) {
+      result += text.slice(end, at) + (await out).replace(/["'`\\\n$]/g, encodeURIComponent);
+      end = at + length;
+    }
+    return result + text.slice(end);
+  }
+
+  /** Waits for files that are still being written, including nested stylesheets and scripts. */
   async drain(): Promise<void> {
     while (this.pending.size) await Promise.all(this.pending);
     if (this.errors.length) throw this.errors[0];
@@ -193,13 +229,15 @@ export class AssetStore {
     const ext = urlFolder ? urlExt : (EXT_BY_TYPE[type] ?? urlExt);
     const folder = FOLDERS.find(([, t, e]) => (ext ? e.test(ext) : t.test(type)))?.[0] ?? 'other';
 
-    // Relative references depend on where a stylesheet came from, so only
+    const code = folder === 'js' ? file.body.toString('utf8') : '';
+    const hasLinks = folder === 'css' || code.search(MODULE_REFS) >= 0;
+    // Relative references depend on where a file came from, so only
     // byte-identical files from the same directory count as duplicates.
-    const origin = folder === 'css' ? new URL('.', file.url).href : '';
+    const origin = hasLinks ? new URL('.', file.url).href : '';
     const hash = createHash('sha256').update(origin).update(file.body).digest('hex');
     const id = `${folder}:${hash}`;
     const record = (local: string) =>
-      this.index && folder !== 'css'
+      this.index && !hasLinks
         ? appendFile(this.index, `${JSON.stringify({ url, local, hash: id, bytes: file.body.length })}\n`)
         : undefined;
     const duplicate = this.byHash.get(id);
@@ -229,11 +267,14 @@ export class AssetStore {
     this.names.add(local.toLowerCase());
     this.byHash.set(id, local);
 
-    // Written in the background: stylesheets that import each other would
+    // Written in the background: files that import each other would
     // otherwise wait on one another forever.
     const { body, url: finalUrl } = file;
     const write = this.background(() =>
-      this.write(local, folder === 'css' ? () => this.stylesheet(body.toString('utf8'), finalUrl) : async () => body),
+      this.write(local, async () => {
+        if (folder === 'css') return this.stylesheet(body.toString('utf8'), finalUrl);
+        return hasLinks ? this.script(code, finalUrl, 'assets/js') : body;
+      }),
     );
     this.writes.set(local, write);
     this.background(async () => {

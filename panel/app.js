@@ -173,7 +173,22 @@ const facts = (rows) =>
   rows
     .filter(([, value]) => value !== null && value !== undefined)
     .map(([label, value]) => el('div', {}, el('dt', { textContent: label }), el('dd', { textContent: String(value) })));
-const trapText = (t) => `${t.rule}: ${plural(t.count, 'link')} not followed, such as ${t.example}`;
+/** Links left out on purpose, in one line that opens to the full list. */
+const skippedLinks = (traps) => {
+  const count = traps.reduce((sum, t) => sum + t.count, 0);
+  const text =
+    count === 1 ? '1 similar link, such as a shop filter, was skipped.' : `${count} similar links, such as shop filters, were skipped.`;
+  return el(
+    'details',
+    { className: 'notice' },
+    el('summary', {}, `${text} `, el('span', { className: 'more', textContent: 'Show details' })),
+    el('p', {
+      className: 'muted',
+      textContent: 'They lead to nearly the same pages again. To visit them too, turn off "Skip endless links" for the next clone.',
+    }),
+    el('ul', {}, ...traps.map((t) => el('li', {}, `${plural(t.count, 'link')} like ${t.example}`))),
+  );
+};
 const resumeLink = (u) => `#/new/${encodeURIComponent(u.source)}/unfinished/${encodeURIComponent(u.name)}`;
 const siteLink = (name, file) => `#/sites/${encodeURIComponent(name)}${file ? `/${encodeURIComponent(file)}` : ''}`;
 const previewUrl = (site, file) =>
@@ -663,6 +678,7 @@ const views = {
         status: el('span'),
         detail: el('p', { className: 'muted' }),
         notice: el('p', { className: 'notice' }),
+        skipped: el('div', { hidden: true }),
         main: el('dl', { className: 'facts main' }),
         facts: el('dl', { className: 'facts' }),
         bar: el('progress', { 'aria-label': `Progress for ${job.url}` }),
@@ -688,6 +704,7 @@ const views = {
         ),
         n.bar,
         n.notice,
+        n.skipped,
         n.main,
         n.facts,
         el('details', { open: job.status === 'running' }, el('summary', { textContent: 'Activity' }), n.log),
@@ -703,8 +720,13 @@ const views = {
       const stoppedRun = running ? undefined : state.unfinished.find((u) => u.name === job.name);
       const visiting = p.phase === 'crawling';
       const step = { crawling: 1, building: 2, capturing: 3, done: 3 }[p.phase];
-      n.notice.hidden = !job.notice && !job.traps?.length;
-      n.notice.textContent = [job.notice, ...(job.traps ?? []).map(trapText)].filter(Boolean).join('\n');
+      n.notice.hidden = !job.notice;
+      n.notice.textContent = job.notice ?? '';
+      // Added once, so that it stays open while the page refreshes.
+      if (job.traps?.length && n.skipped.hidden) {
+        n.skipped.replaceChildren(skippedLinks(job.traps));
+        n.skipped.hidden = false;
+      }
       n.main.replaceChildren(
         ...facts([
           ['Time spent', duration(seconds)],
@@ -956,6 +978,12 @@ const views = {
         title,
         dir,
         el('a', { className: 'button primary', href: `/api/sites/${encodeURIComponent(name)}/zip`, textContent: 'Download ZIP' }),
+        el('button', {
+          className: 'button',
+          type: 'button',
+          textContent: 'Open folder',
+          onclick: guard(() => api(`sites/${encodeURIComponent(name)}/open`, 'POST')),
+        }),
         el('a', {
           className: 'button',
           href: `#/new/${encodeURIComponent(m.source)}/site/${encodeURIComponent(name)}`,
@@ -967,14 +995,15 @@ const views = {
         className: 'muted',
         textContent: `${everyPage ? '' : `${plural(m.templates.length, 'template')} from `}${plural(m.stats.pages, 'page')}, ${plural(m.stats.assets, 'asset')}, ${size(m.stats.bytes)}.${m.stats.skipped ? ` ${plural(m.stats.skipped, 'file')} left on the live site by your settings.` : ''} Cloned ${when(m.createdAt)}.`,
       }),
-      (notice || m.traps?.length > 0) &&
+      notice &&
         el(
           'div',
           { className: 'notice' },
-          [notice, ...(m.traps ?? []).map(trapText)].filter(Boolean).join('\n'),
+          notice,
           stoppedRun &&
             el('div', { className: 'actions' }, el('a', { className: 'button', href: resumeLink(stoppedRun), textContent: 'Resume' })),
         ),
+      m.traps?.length > 0 && skippedLinks(m.traps),
       el(
         'div',
         { className: 'workspace' },

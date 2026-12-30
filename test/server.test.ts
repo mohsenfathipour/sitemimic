@@ -11,11 +11,15 @@ import { startPanel } from '../src/server.ts';
 let base: string;
 let port: number;
 let code: string;
+const opened: string[] = [];
 let cwd: string;
 const start = process.cwd();
 const JSON_TYPE = { 'content-type': 'application/json' };
 
-/** Finds a port whose neighbour is free too, since the preview uses the next one. */
+/**
+ * Finds a port whose neighbour is free too, since the preview uses the next one.
+ * Stays below the ports that systems hand out, which the other tests use at the same time.
+ */
 async function freePorts(): Promise<number> {
   const probe = (p: number) =>
     new Promise<number>((done, fail) => {
@@ -26,8 +30,8 @@ async function freePorts(): Promise<number> {
       });
     });
   for (;;) {
-    const p = await probe(0);
-    if (await probe(p + 1).catch(() => 0)) return p;
+    const p = 20_000 + Math.floor(Math.random() * 10_000);
+    if ((await probe(p).catch(() => 0)) && (await probe(p + 1).catch(() => 0))) return p;
   }
 }
 
@@ -67,7 +71,7 @@ before(async () => {
   code = path.join(cwd, 'code');
   await mkdir(code);
   await writeFile(path.join(code, 'cli.js'), 'old');
-  base = await startPanel(port, code);
+  base = await startPanel(port, code, async (dir) => void opened.push(dir));
 });
 after(async () => {
   process.chdir(start);
@@ -135,6 +139,17 @@ test('downloads a ZIP without internal files', async () => {
   const files = unzipSync(new Uint8Array(await res.arrayBuffer()));
   assert.deepEqual(Object.keys(files).sort(), ['demo.test/home.html', 'demo.test/mimic.json']);
   assert.equal(new TextDecoder().decode(files['demo.test/home.html']), '<h1>Demo</h1>');
+});
+
+test('opens the folder of a clone, and no other', async () => {
+  const open = (name: string, headers = {}) => fetch(`${base}/api/sites/${name}/open`, { method: 'POST', headers });
+  assert.equal((await open('demo.test', { origin: 'http://evil.test' })).status, 403);
+  assert.equal((await open('..')).status, 404);
+  assert.equal((await open('not-a-clone')).status, 404);
+  assert.equal((await fetch(`${base}/api/sites/demo.test/open`)).status, 404);
+  assert.deepEqual(opened, []);
+  assert.equal((await open('demo.test')).status, 200);
+  assert.deepEqual(opened, [await realpath(path.join(cwd, 'mimics', 'demo.test'))]);
 });
 
 test('serves projects whose folder is not plain ASCII', async () => {

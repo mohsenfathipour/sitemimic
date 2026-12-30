@@ -5,8 +5,8 @@
 <h1 align="center">Site Mimic</h1>
 
 <p align="center">
-  <b>Clone a website to clean, offline HTML.</b><br>
-  One template per layout or every page, from a local web panel or the command line.
+  <b>Turn any website into an offline template.</b><br>
+  Save one template per layout or a full copy, from a local web panel or the command line.
 </p>
 
 <p align="center">

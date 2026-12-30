@@ -4,6 +4,12 @@
 
 ### Added
 - The panel says when Site Mimic was updated and the panel needs a restart.
+- Panel: Open folder on a site's page shows its files in Finder or your file manager.
+- Scripts that load only when a page needs them, such as carousels, maps and pop-ups in sites built with Vite, are saved too.
+- A clone waits up to 10 minutes when the connection drops. Pages that still fail because of the connection get one more try at the end.
+
+### Changed
+- Panel: skipped links are one line that opens to a short list.
 
 ## 1.4.0
 

@@ -8,6 +8,13 @@ import type { Options } from './config.ts';
 const PAGE_TYPES = 'text/html,application/xhtml+xml';
 
 export class HttpError extends Error {}
+/** The request got no answer, so it may well work later. */
+export class ConnectionError extends Error {}
+
+/** What a request reports when this computer has no network. */
+const OFFLINE_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ENETDOWN', 'ENETUNREACH', 'EHOSTUNREACH']);
+/** How often to look for the connection, and when to stop waiting, in milliseconds. */
+export const OFFLINE = { poll: 3000, limit: 600_000 };
 
 export interface Fetched {
   url: string;
@@ -45,6 +52,9 @@ export class Fetcher {
   private proxyAgent?: ProxyAgent;
   /** When the speed limit allows the next data. */
   private freeAt = 0;
+  /** Hosts that have answered. */
+  private reached = new Set<string>();
+  private offlineSince = 0;
   private browser?: Promise<Browser>;
   private context?: Promise<BrowserContext | null>;
 
@@ -148,6 +158,21 @@ export class Fetcher {
     }
   }
 
+  /**
+   * Waits a moment if this computer seems to be offline. Returns false when the
+   * address never worked, so it is the site that is missing, or after too long.
+   */
+  private async waitForConnection(url: string, code: string): Promise<boolean> {
+    if (!OFFLINE_CODES.has(code) || !this.reached.has(new URL(url).host)) return false;
+    if (!this.offlineSince) {
+      this.offlineSince = Date.now();
+      this.warn('The connection was lost. Waiting for it to come back.');
+    }
+    if (Date.now() - this.offlineSince > OFFLINE.limit) return false;
+    await sleep(OFFLINE.poll, this.signal);
+    return true;
+  }
+
   /** GET with a size cap, retrying when the server is busy or the connection drops. */
   async get(url: string, maxBytes: number, accept = '*/*'): Promise<Fetched> {
     const { retries } = this.options;
@@ -157,6 +182,11 @@ export class Fetcher {
         const result = await this.withTimeout(async (signal, alive) => {
           const { res, url: finalUrl } = await this.send(url, { headers: { accept } }, signal);
           alive();
+          this.reached.add(new URL(url).host).add(new URL(finalUrl).host);
+          if (this.offlineSince) {
+            this.offlineSince = 0;
+            this.warn('The connection is back.');
+          }
           if (res.ok) {
             return { url: finalUrl, contentType: res.headers.get('content-type') ?? '', body: await this.read(res, maxBytes, alive) };
           }
@@ -170,8 +200,13 @@ export class Fetcher {
       } catch (e) {
         this.signal.throwIfAborted();
         if (e instanceof HttpError) throw e;
-        if ((e as Error).name === 'TimeoutError') throw new Error('Timed out');
-        if (attempt >= retries) throw new Error((e as any).cause?.code ?? (e as Error).message);
+        if ((e as Error).name === 'TimeoutError') throw new ConnectionError('Timed out');
+        const code: string = (e as any).cause?.code ?? (e as Error).message;
+        if (await this.waitForConnection(url, code)) {
+          attempt--;
+          continue;
+        }
+        if (attempt >= retries) throw new ConnectionError(code);
       }
       await sleep(wait, this.signal);
     }
@@ -316,7 +351,9 @@ export class Fetcher {
       return { url: page.url(), html: await page.content(), rendered: true };
     } catch (e) {
       this.signal.throwIfAborted();
-      throw e instanceof HttpError ? e : new Error((e as Error).message.split('\n')[0]);
+      if (e instanceof HttpError) throw e;
+      const message = (e as Error).message.split('\n')[0]!;
+      throw /net::ERR_|Timeout/.test(message) ? new ConnectionError(message) : new Error(message);
     } finally {
       this.signal.removeEventListener('abort', onAbort);
       await page.close().catch(() => {});

@@ -3,7 +3,7 @@ import robotsParserModule from 'robots-parser';
 import { isRisky } from './access.ts';
 import type { Options } from './config.ts';
 import type { Hooks, Manifest } from './engine.ts';
-import { type FetchedPage, type Fetcher, sleep } from './fetcher.ts';
+import { ConnectionError, type FetchedPage, type Fetcher, sleep } from './fetcher.ts';
 import { type Fingerprint, fingerprint, type PageKind, pageKind } from './layout.ts';
 import { Pace, runWorkers } from './pace.ts';
 import type { PageStore, Saved, SavedPage } from './store.ts';
@@ -118,6 +118,8 @@ export async function crawlSite({ home, saved, site, options, isLoggedIn, fetche
   const seen = new Set<string>();
   const deep = new Set<string>();
   const queue = new Queue();
+  /** Pages that failed because of the connection, for one more try at the end. */
+  const later: (Item & { requested: boolean; again: true })[] = [];
   const guard = new TrapGuard(options.trapGuard);
   const pace = new Pace();
   let dropped = 0;
@@ -172,7 +174,7 @@ export async function crawlSite({ home, saved, site, options, isLoggedIn, fetche
   };
 
   const report = () => {
-    const found = pages.length + active + queue.size;
+    const found = pages.length + active + queue.size + later.length;
     const total = Math.min(maxPages, found);
     const seconds = pace.secondsFor(total - pages.length);
     hooks.progress?.({
@@ -295,9 +297,9 @@ export async function crawlSite({ home, saved, site, options, isLoggedIn, fetche
   }
 
   /** The next page still worth visiting. */
-  const next = () => {
+  const next = (): (Item & { requested: boolean; again?: true }) | null => {
     for (;;) {
-      const item = queue.take();
+      const item = queue.take() ?? later.shift() ?? null;
       if (!item || item.requested) return item;
       if (!aliases.has(pageKey(item.url)) && !guard.isExhausted(new URL(item.url))) return item;
     }
@@ -327,8 +329,14 @@ export async function crawlSite({ home, saved, site, options, isLoggedIn, fetche
           page = await fetcher.page(url);
         } catch (e) {
           signal.throwIfAborted();
-          failed.push({ url, error: (e as Error).message });
-          log(`Skipped ${url}: ${(e as Error).message}`, 'warn');
+          const error = (e as Error).message;
+          if (e instanceof ConnectionError && !item.again) {
+            later.push({ ...item, again: true });
+            log(`Will try again later: ${url}: ${error}`, 'warn');
+          } else {
+            failed.push({ url, error });
+            log(`Skipped ${url}: ${error}`, 'warn');
+          }
         }
         if (page) {
           const target = new URL(page.url);

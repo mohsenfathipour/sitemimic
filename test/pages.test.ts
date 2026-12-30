@@ -8,6 +8,7 @@ import { after, before, test } from 'node:test';
 import { load } from 'cheerio';
 import { DEFAULTS, type Options } from '../src/config.ts';
 import { mimic } from '../src/engine.ts';
+import { OFFLINE } from '../src/fetcher.ts';
 import { PageFiles } from '../src/paths.ts';
 import { getUnfinished, listUnfinished } from '../src/store.ts';
 import { TrapGuard } from '../src/traps.ts';
@@ -37,6 +38,8 @@ function pageFor(url: URL): string | null {
   }
   if (p === '/about') return html('About', '<a href="/blog/post-1?utm_source=x&PHPSESSID=9#top">First</a>');
   if (p === '/copy') return html('About', '<a href="/copy?ref=2">First</a>');
+  if (p === '/modules/')
+    return html('Modules', '<script type="module" src="/app/main-a1.js"></script><script type="module">import "../app/map-a1.js"</script>');
   if (p === '/widget') return html('Widget', '');
   if (p === '/blog/') return html('Blog', Array.from({ length: 12 }, (_, i) => `<a href="post-${i}">${word(i)}</a>`).join(''));
   if (post && Number(post[1]) < 12)
@@ -57,6 +60,16 @@ function pageFor(url: URL): string | null {
   if (p.startsWith('/loop/')) return html(`Loop ${word(p.length)}`, '<a href="a/">Deeper</a>');
   return null;
 }
+
+const MODULES: Record<string, string> = {
+  '/app/main-a1.js': `const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["./map-a1.js","../css/site.css"])))=>i.map(i=>d[i]);
+import{a as b}from"./shared-a1.js";import"vue";export*from"/app/shared-a1.js";const x=()=>import("./lazy-a1.js"),y=()=>import(\`./lazy-a1.js\`),z=x=>import("./"+x);
+const w=new URL("worker-a1.js",import.meta.url),s="./not-a-file.js";`,
+  '/app/shared-a1.js': 'import"./main-a1.js";export const a=1;',
+  '/app/lazy-a1.js': 'import{a}from"./shared-a1.js";export default a;',
+  '/app/map-a1.js': 'export const map=1;',
+  '/app/worker-a1.js': 'postMessage(1)',
+};
 
 const options = (o: Partial<Options> = {}): Options => ({
   ...DEFAULTS,
@@ -103,6 +116,7 @@ before(async () => {
     if (url.pathname === '/css/site.css') return send('text/css', '@font-face{src:url(../fonts/f.woff2)} .x{background:url(/img/bg.png)}');
     if (url.pathname.startsWith('/img/')) return send('image/png', url.pathname);
     if (url.pathname === '/fonts/f.woff2') return send('font/woff2', 'font');
+    if (MODULES[url.pathname]) return send('text/javascript', MODULES[url.pathname]!);
     if (url.pathname === '/files/guide.pdf') return send('application/pdf', 'pdf');
     const page = pageFor(url);
     // Late, so that the original is always the first of the two.
@@ -276,6 +290,63 @@ test('templates mode reports what it left out and keeps nothing to resume', asyn
   await assert.rejects(mimic(origin, options({ out: to.out, save: 'templates' }), true, {}, undefined, true), /--save pages/);
   const shallow = await mimic(origin, options({ out: to.out, save: 'templates', maxPages: 200, maxDepth: 1 }), true);
   assert.ok(shallow.manifest.stats.tooDeep! > 0);
+});
+
+test('scripts bring the scripts they load later', async () => {
+  const { out } = await inFolder('modules');
+  const { dir, manifest } = await mimic(`${origin}/modules/`, options({ out, name: 'modules' }), false);
+  assert.deepEqual(manifest.failedAssets, []);
+  assert.deepEqual((await readdir(path.join(dir, 'assets/js'))).sort(), [
+    'lazy-a1.js',
+    'main-a1.js',
+    'map-a1.js',
+    'shared-a1.js',
+    'worker-a1.js',
+  ]);
+  const main = await readFile(path.join(dir, 'assets/js/main-a1.js'), 'utf8');
+  assert.match(main, /m\.f=\["\.\/map-a1\.js","\.\.\/css\/site\.css"\]/);
+  assert.match(main, /from"\.\/shared-a1\.js";import"vue";export\*from"\.\/shared-a1\.js"/);
+  assert.match(main, /import\("\.\/lazy-a1\.js"\).*import\(`\.\/lazy-a1\.js`\).*import\("\.\/"\+x\)/);
+  assert.match(main, /new URL\("\.\/worker-a1\.js",import\.meta\.url\),s="\.\/not-a-file\.js"/);
+  const pages = (await readdir(dir, { recursive: true })).filter((f) => f.endsWith('.html'));
+  const $ = load(await readFile(path.join(dir, pages[0]!), 'utf8'));
+  const [inline] = /"[^"]+map-a1\.js"/.exec($('script:not([src])').text()) ?? [];
+  assert.equal(path.join(dir, path.dirname(pages[0]!), inline!.slice(1, -1)), path.join(dir, 'assets/js/map-a1.js'));
+});
+
+test('waits for a lost connection, and tries dropped pages again at the end', async (t) => {
+  const { out } = await inFolder('offline');
+  const real = globalThis.fetch;
+  const { poll, limit } = OFFLINE;
+  t.after(() => {
+    globalThis.fetch = real;
+    Object.assign(OFFLINE, { poll, limit });
+  });
+  OFFLINE.poll = 5;
+  let lost = 0;
+  let dropped = 0;
+  const fail = (code: string) => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code } }));
+  globalThis.fetch = (url, init) => {
+    if (String(url).endsWith('/blog/post-3') && lost++ < 20) return fail('ENOTFOUND');
+    if (String(url).endsWith('/blog/post-5') && dropped++ < 1) return fail('ECONNRESET');
+    if (String(url).endsWith('/blog/post-7')) return fail('ECONNRESET');
+    return real(url, init);
+  };
+  const logs: string[] = [];
+  const settings = options({ out, retries: 0, concurrency: 1 });
+  const { manifest } = await mimic(`${origin}/blog/`, settings, false, { log: (m) => void logs.push(m) });
+  assert.equal(manifest.stats.pages, 12); // the list and all posts but one
+  assert.deepEqual(manifest.failedPages, [{ url: `${origin}/blog/post-7`, error: 'ECONNRESET' }]);
+  assert.equal(logs.filter((m) => m.startsWith('The connection')).length, 2);
+
+  // After the limit it gives up, and so does an address that never worked.
+  lost = -Infinity;
+  OFFLINE.limit = 20;
+  const second = await mimic(`${origin}/blog/`, settings, true);
+  assert.ok(second.manifest.failedPages.some((p) => p.error === 'ENOTFOUND'));
+  globalThis.fetch = () => fail('ENOTFOUND');
+  OFFLINE.limit = limit;
+  await assert.rejects(mimic(`${origin}/blog/`, settings, true), /ENOTFOUND/);
 });
 
 test('addresses that name the same page are equal', () => {

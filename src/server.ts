@@ -6,6 +6,7 @@ import path from 'node:path';
 import { type Access, accessKinds, validateAccess } from './access.ts';
 import { DEFAULTS, loadConfig, type Options, RANGES, saveConfig, VERSION, validate } from './config.ts';
 import { describeStop, type Manifest, mimic, type Progress } from './engine.ts';
+import { openFolder } from './open.ts';
 import { deleteSite, getSite, listSites, zipSite } from './sites.ts';
 import { discardUnfinished, listUnfinished, projectDir } from './store.ts';
 
@@ -85,7 +86,7 @@ async function fingerprint(dir: string): Promise<string> {
 }
 
 /** Starts the panel and, on the next port, a preview server for finished clones. */
-export async function startPanel(port: number, codeDir = import.meta.dirname): Promise<string> {
+export async function startPanel(port: number, codeDir = import.meta.dirname, showFolder = openFolder): Promise<string> {
   const startedWith = await fingerprint(codeDir);
   // Files can be missing for a moment during an update.
   const isOutdated = async () => (await fingerprint(codeDir).catch(() => '')) !== startedWith;
@@ -225,25 +226,29 @@ export async function startPanel(port: number, codeDir = import.meta.dirname): P
         ? json(res, 200, {})
         : json(res, 404, { error: 'No such run' });
     }
-    const siteRoute = /^(GET|DELETE) \/api\/sites\/([^/]+)(\/zip)?$/.exec(route);
+    const siteRoute = /^(GET|DELETE|POST) \/api\/sites\/([^/]+)(\/zip|\/open)?$/.exec(route);
     if (siteRoute) {
-      const [, method, encoded, zip] = siteRoute as unknown as [string, string, string, string?];
+      const [, method, encoded, action] = siteRoute as unknown as [string, string, string, string?];
       const name = decode(encoded);
       const site = await getSite(await outRoot(), name);
       if (!site) return json(res, 404, { error: 'No such site' });
-      if (method === 'DELETE' && !zip) {
+      if (method === 'POST' && action === '/open') {
+        await showFolder(site.dir, 'mimic.json');
+        return json(res, 200, {});
+      }
+      if (method === 'DELETE' && !action) {
         if ([...jobs.values()].some((j) => j.key === name && j.job.status === 'running')) throw new BadRequest(`${name} is being cloned`);
         await deleteSite(await outRoot(), name);
         return json(res, 200, {});
       }
-      if (method === 'GET' && zip) {
+      if (method === 'GET' && action === '/zip') {
         res.writeHead(200, {
           'content-type': 'application/zip',
           'content-disposition': `attachment; filename="${name.replace(/[^\w.-]/g, '_')}.zip"; filename*=UTF-8''${encodeURIComponent(name)}.zip`,
         });
         return zipSite(site, res);
       }
-      if (method === 'GET') return json(res, 200, { ...site, notice: describeStop(site.manifest.stats, site.manifest.options) });
+      if (method === 'GET' && !action) return json(res, 200, { ...site, notice: describeStop(site.manifest.stats, site.manifest.options) });
     }
     json(res, 404, { error: 'Not found' });
   };
