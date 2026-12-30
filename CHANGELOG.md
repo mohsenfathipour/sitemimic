@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+- Every setting can be changed for a single run, under Advanced on the New clone page.
+- Include and exclude patterns (`--include`, `--exclude`) and extra pages (`--also-visit`).
+- Time and total size limits (`--max-minutes`, `--max-total-mb`).
+- Leave images, fonts, media or other files on the live site (`--skip-types`).
+
+### Changed
+- "Clone again" and "Try again" reuse the settings of that clone or run.
+
 ## 1.1.0
 
 ### Changed

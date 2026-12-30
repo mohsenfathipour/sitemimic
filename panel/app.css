@@ -198,7 +198,8 @@ main {
   cursor: default;
 }
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
   width: 100%;
@@ -232,9 +233,6 @@ input[type="checkbox"] {
   grid-template-columns: minmax(0, 1fr);
   gap: 20px;
 }
-.narrow {
-  max-width: 680px;
-}
 .fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
@@ -255,6 +253,46 @@ input[type="checkbox"] {
 }
 .check > div {
   display: grid;
+}
+textarea {
+  resize: vertical;
+  font: 14px / 1.5 var(--mono);
+}
+fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.caption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  font-weight: 500;
+}
+.tag {
+  padding: 0 7px;
+  border-radius: 5px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+.form {
+  max-width: 860px;
+}
+.advanced {
+  padding: 14px 0;
+  border-block: 1px solid var(--line);
+}
+.groups {
+  display: grid;
+  gap: 28px;
+  margin: 18px 0 20px;
+}
+.groups h2 {
+  margin-bottom: 12px;
 }
 .address {
   font-size: 18px;

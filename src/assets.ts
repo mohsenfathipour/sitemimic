@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { AssetKind, Options } from './config.ts';
 import type { Fetched, Fetcher } from './fetcher.ts';
 import { prettify } from './format.ts';
 import { resolve } from './url.ts';
@@ -33,15 +34,20 @@ const EXT_BY_TYPE: Record<string, string> = {
   'video/webm': 'webm',
 };
 
+const KIND_BY_FOLDER: Record<string, AssetKind> = { img: 'images', fonts: 'fonts', media: 'media', other: 'other' };
+const MB = 1024 * 1024;
+
 export interface AssetStats {
   saved: number;
   bytes: number;
+  /** Files left on the live site because of the options. */
+  skipped: number;
   failed: { url: string; error: string }[];
 }
 
 /** Downloads each asset once and hands back its path, relative to the site root. */
 export class AssetStore {
-  readonly stats: AssetStats = { saved: 0, bytes: 0, failed: [] };
+  readonly stats: AssetStats = { saved: 0, bytes: 0, skipped: 0, failed: [] };
   private byUrl = new Map<string, Promise<string | null>>();
   private byHash = new Map<string, string>();
   private names = new Set<string>();
@@ -51,17 +57,16 @@ export class AssetStore {
   private waiting: (() => void)[] = [];
   private fetcher: Fetcher;
   private root: string;
-  private maxBytes: number;
+  private options: Options;
   private concurrency: number;
-  private format: boolean;
+  private spent = 0;
   private onSaved: () => void;
 
-  constructor(fetcher: Fetcher, root: string, maxBytes: number, concurrency: number, format: boolean, onSaved: () => void) {
+  constructor(fetcher: Fetcher, root: string, options: Options, onSaved: () => void) {
     this.fetcher = fetcher;
     this.root = root;
-    this.maxBytes = maxBytes;
-    this.concurrency = concurrency;
-    this.format = format;
+    this.options = options;
+    this.concurrency = options.concurrency * 2;
     this.onSaved = onSaved;
   }
 
@@ -107,12 +112,28 @@ export class AssetStore {
     if (this.errors.length) throw this.errors[0];
   }
 
+  /** Whether the options say to leave a file of this kind, and size if known, on the live site. */
+  private isUnwanted(folder: string, bytes = 1): boolean {
+    const kind = KIND_BY_FOLDER[folder];
+    if (!kind) return false; // CSS and scripts are always saved
+    const { skipTypes, maxTotalMb } = this.options;
+    return skipTypes.includes(kind) || (maxTotalMb > 0 && this.spent + bytes > maxTotalMb * MB);
+  }
+
   private async save(url: string): Promise<string | null> {
+    const rawName = new URL(url).pathname.split('/').pop() ?? '';
+    const urlExt = /\.([a-z\d]{1,5})$/i.exec(rawName)?.[1]?.toLowerCase() ?? '';
+    const urlFolder = FOLDERS.find(([, , ext]) => ext.test(urlExt))?.[0];
     let file: Fetched;
     try {
       await this.acquire();
       try {
-        file = await this.fetcher.get(url, this.maxBytes);
+        // Checked before downloading when the name already gives the kind away.
+        if (urlFolder && this.isUnwanted(urlFolder)) {
+          this.stats.skipped++;
+          return null;
+        }
+        file = await this.fetcher.get(url, this.options.maxAssetMb * MB);
       } finally {
         this.release();
       }
@@ -123,10 +144,7 @@ export class AssetStore {
     }
 
     const type = file.contentType.split(';')[0]!.trim().toLowerCase();
-    const rawName = new URL(url).pathname.split('/').pop() ?? '';
-    const urlExt = /\.([a-z\d]{1,5})$/i.exec(rawName)?.[1]?.toLowerCase() ?? '';
-    const knownExt = FOLDERS.some(([, , ext]) => ext.test(urlExt));
-    const ext = knownExt ? urlExt : (EXT_BY_TYPE[type] ?? urlExt);
+    const ext = urlFolder ? urlExt : (EXT_BY_TYPE[type] ?? urlExt);
     const folder = FOLDERS.find(([, t, e]) => (ext ? e.test(ext) : t.test(type)))?.[0] ?? 'other';
 
     // Relative references depend on where a stylesheet came from, so only
@@ -135,6 +153,11 @@ export class AssetStore {
     const hash = createHash('sha256').update(origin).update(file.body).digest('hex');
     const duplicate = this.byHash.get(`${folder}:${hash}`);
     if (duplicate) return duplicate;
+    if (this.isUnwanted(folder, file.body.length)) {
+      this.stats.skipped++;
+      return null;
+    }
+    this.spent += file.body.length;
 
     const stem =
       rawName
@@ -161,7 +184,7 @@ export class AssetStore {
 
   private async stylesheet(text: string, url: string): Promise<string> {
     const css = await this.css(text, url, 'assets/css');
-    return this.format ? prettify(css, 'css') : css;
+    return this.options.format ? prettify(css, 'css') : css;
   }
 
   private async write(local: string, content: () => Promise<string | Buffer>): Promise<void> {

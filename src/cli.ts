@@ -17,6 +17,9 @@ const number = (value: string) => {
   return n;
 };
 
+/** Lets a flag be repeated. */
+const collect = (value: string, all: string[] = []) => [...all, value];
+
 interface CloneFlags {
   force?: boolean;
   zip?: boolean;
@@ -83,10 +86,14 @@ const program = new Command('mimic')
   .argument('[url]', 'site to clone, e.g. example.com')
   .optionsGroup('Crawling:')
   .option('--max-pages <n>', `pages to visit (default ${DEFAULTS.maxPages})`, number)
+  .option('--max-minutes <n>', 'stop visiting pages after this long, then build (default no limit)', number)
   .option('--max-depth <n>', `links to follow from the home page (default ${DEFAULTS.maxDepth})`, number)
   .option('--concurrency <n>', `parallel page requests (default ${DEFAULTS.concurrency})`, number)
   .option('--delay <ms>', `gap between page requests (default ${DEFAULTS.delay})`, number)
   .option('--timeout <ms>', `per-request timeout (default ${DEFAULTS.timeout})`, number)
+  .option('--include <pattern>', 'visit only matching pages, e.g. "/blog/*" (repeatable)', collect)
+  .option('--exclude <pattern>', 'never visit matching pages, e.g. "/forum/*" (repeatable)', collect)
+  .option('--also-visit <address>', 'extra page to visit, even outside the folder or patterns (repeatable)', collect)
   .option('--subdomains', 'also visit subdomains')
   .option('--whole-site', 'leave the starting folder and visit the whole site')
   .option('--ignore-robots', 'ignore robots.txt (only for sites you may copy)')
@@ -96,6 +103,8 @@ const program = new Command('mimic')
   .addOption(new Option('--scripts <mode>', 'what to do with JavaScript').choices(['auto', 'keep', 'strip']))
   .option('--similarity <n>', `0.1-1, higher means more templates (default ${DEFAULTS.similarity})`, number)
   .option('--max-asset-mb <n>', `largest file to save (default ${DEFAULTS.maxAssetMb})`, number)
+  .option('--max-total-mb <n>', 'stop saving images, fonts and media after this much (default no limit)', number)
+  .option('--skip-types <list>', 'leave on the live site: images,fonts,media,other', (v: string) => v.split(',').map((t) => t.trim()))
   .option('--keep-trackers', 'keep analytics and ad scripts')
   .option('--no-format', 'leave HTML and CSS as they came')
   .option('--no-thumbnails', 'skip the screenshots used by the panel')

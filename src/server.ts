@@ -45,6 +45,7 @@ const MIME: Record<string, string> = {
 interface Job {
   id: string;
   url: string;
+  options: Options;
   status: 'running' | 'done' | 'failed' | 'cancelled';
   startedAt: string;
   finishedAt?: string;
@@ -79,6 +80,7 @@ export async function startPanel(port: number): Promise<string> {
     const job: Job = {
       id: randomUUID(),
       url: body.url.trim(),
+      options,
       status: 'running',
       startedAt: new Date().toISOString(),
       progress: { phase: 'crawling', done: 0, total: 0, pages: 0, assets: 0 },

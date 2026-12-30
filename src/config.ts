@@ -1,11 +1,17 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { checkPattern } from './url.ts';
+
+export type AssetKind = 'images' | 'fonts' | 'media' | 'other';
+const ASSET_KINDS = ['images', 'fonts', 'media', 'other'];
 
 export interface Options {
   render: 'auto' | 'browser' | 'http';
   scripts: 'auto' | 'keep' | 'strip';
   maxPages: number;
+  /** Stop visiting pages after this long, then build what was found. 0 means no limit. */
+  maxMinutes: number;
   maxDepth: number;
   concurrency: number;
   /** Minimum gap between page requests, in ms. */
@@ -13,6 +19,16 @@ export interface Options {
   /** Per-request timeout, in ms. */
   timeout: number;
   maxAssetMb: number;
+  /** Once this much is saved, only CSS and scripts are still downloaded. 0 means no limit. */
+  maxTotalMb: number;
+  /** Kinds of files to leave on the live site. */
+  skipTypes: AssetKind[];
+  /** When not empty, only pages matching one of these patterns are visited. */
+  include: string[];
+  /** Pages matching one of these patterns are never visited. Wins over include. */
+  exclude: string[];
+  /** Extra pages to visit, even outside the starting folder or the patterns. */
+  alsoVisit: string[];
   /** 0..1: how alike two pages must be to share a template. */
   similarity: number;
   subdomains: boolean;
@@ -34,11 +50,17 @@ export const DEFAULTS: Options = {
   render: 'auto',
   scripts: 'auto',
   maxPages: 100,
+  maxMinutes: 0,
   maxDepth: 5,
   concurrency: 4,
   delay: 200,
   timeout: 30_000,
   maxAssetMb: 25,
+  maxTotalMb: 0,
+  skipTypes: [],
+  include: [],
+  exclude: [],
+  alsoVisit: [],
   similarity: 0.65,
   subdomains: false,
   wholeSite: false,
@@ -57,12 +79,25 @@ export const RANGES: Record<string, [min: number, max: number, integer: boolean]
   delay: [0, 60_000, true],
   timeout: [1000, 300_000, true],
   maxAssetMb: [0.1, 500, false],
+  maxMinutes: [0, 1440, false],
+  maxTotalMb: [0, 100_000, false],
   similarity: [0.1, 1, false],
 };
 const CHOICES: Record<string, string[]> = {
   render: ['auto', 'browser', 'http'],
   scripts: ['auto', 'keep', 'strip'],
 };
+
+function validateList(key: string, value: unknown): void {
+  if (!Array.isArray(value) || value.length > 200) throw new Error(`${key} must be a list of up to 200 entries`);
+  for (const entry of value) {
+    if (typeof entry !== 'string' || !entry.trim() || entry.length > 500 || /[\r\n]/.test(entry)) {
+      throw new Error(`${key} has an empty or invalid entry`);
+    }
+    if (key === 'skipTypes' && !ASSET_KINDS.includes(entry)) throw new Error(`${key} can contain: ${ASSET_KINDS.join(', ')}`);
+    if (key === 'include' || key === 'exclude') checkPattern(entry);
+  }
+}
 
 /** Validates a partial set of options, throwing on unknown keys or bad values. */
 export function validate(input: unknown): Partial<Options> {
@@ -80,6 +115,8 @@ export function validate(input: unknown): Partial<Options> {
       }
     } else if (choices) {
       if (!choices.includes(value as string)) throw new Error(`${key} must be one of: ${choices.join(', ')}`);
+    } else if (Array.isArray(DEFAULTS[key as keyof Options])) {
+      validateList(key, value);
     } else if (typeof value !== typeof DEFAULTS[key as keyof Options]) {
       throw new Error(`${key} must be a ${typeof DEFAULTS[key as keyof Options]}`);
     } else if (typeof value === 'string' && (!value.trim() || /[\r\n]/.test(value))) {

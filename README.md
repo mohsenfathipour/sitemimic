@@ -86,11 +86,15 @@ For scripts, `--json` prints the full result and `--quiet` prints only the outpu
 
 ## Configuration
 
-The panel's Settings page saves to `mimic.config.json` in the current folder. The command line reads the same file, and flags override it.
+The panel's Settings page saves your defaults to `mimic.config.json` in the current folder. The command line reads the same file, and flags override it. To change something for one run only, use flags or the **Advanced** section on the panel's New clone page. **Clone again** reuses the settings of that clone.
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--max-pages` | `100` | Pages to visit |
+| `--max-minutes` | none | Stop visiting pages after this long, then build the templates |
+| `--include` | all | Visit only matching pages. Repeatable. |
+| `--exclude` | none | Never visit matching pages. Repeatable, and wins over `--include`. |
+| `--also-visit` | none | Extra page to visit, even outside the folder or patterns. Repeatable. |
 | `--max-depth` | `5` | Links to follow from the home page |
 | `--concurrency` | `4` | Parallel page requests |
 | `--delay` | `200` | Milliseconds between page requests |
@@ -98,8 +102,21 @@ The panel's Settings page saves to `mimic.config.json` in the current folder. Th
 | `--scripts` | `auto` | `auto`, `keep` or `strip` JavaScript |
 | `--similarity` | `0.65` | How alike pages must be to share a template, from 0.1 to 1 |
 | `--max-asset-mb` | `25` | Largest file to save |
+| `--max-total-mb` | none | Stop saving images, fonts and media after this much |
+| `--skip-types` | none | Files to leave on the live site: `images`, `fonts`, `media`, `other` |
 | `--whole-site` | off | Visit the whole site even when the address is inside a folder |
 | `--ignore-robots` | off | Ignore `robots.txt`. Only for sites you may copy. |
+
+### Patterns
+
+In `--include` and `--exclude`, `*` stands for anything. A pattern that starts with `/` is compared with the path, and any other pattern with the address from the host on. Put patterns in quotes so your shell leaves them alone.
+
+```bash
+mimic example.com --exclude "/forum/*" --exclude "*/tag/*"
+mimic example.com --include "/blog/*" --also-visit /about/
+```
+
+Links on pages that are not visited are not followed, so include the pages that lead to the ones you want. The home page is always visited.
 
 ## Security
 

@@ -190,3 +190,35 @@ test('stays in the starting folder and does not guess between different designs'
   );
   assert.ok(whole.manifest.templates.some((t) => t.source.endsWith('/about/')));
 });
+
+test('patterns and extra pages control what is visited', async () => {
+  requests.length = 0;
+  const { manifest } = await mimic(
+    `${origin}/theme/v1/`,
+    options({ out: path.join(out, 'rules'), render: 'http', exclude: ['*/list.html'], alsoVisit: ['/about/'] }),
+    false,
+  );
+  assert.deepEqual(manifest.templates.map((t) => t.file).sort(), ['about.html', 'home.html', 'one.html']);
+  assert.ok(!requests.some((r) => r.endsWith('/list.html') || r.startsWith('/blog')));
+  const elsewhere = options({ out: path.join(out, 'rules2'), render: 'http', alsoVisit: ['https://other.test/'] });
+  await assert.rejects(mimic(origin, elsewhere, false), /not on/);
+});
+
+test('skipped files and size limits leave files on the live site', async () => {
+  const skip = await mimic(origin, options({ out: path.join(out, 'skip'), render: 'http', maxPages: 1, skipTypes: ['images'] }), false);
+  const $ = load(await readFile(path.join(skip.dir, 'home.html'), 'utf8'));
+  assert.equal($('img').first().attr('src'), `${origin}/img/a.png`);
+  assert.deepEqual(skip.manifest.failedAssets, []);
+  assert.ok(skip.manifest.stats.skipped! > 0);
+  await access(path.join(skip.dir, 'assets/fonts/f.woff2'));
+
+  const small = await mimic(origin, options({ out: path.join(out, 'small'), render: 'http', maxPages: 1, maxTotalMb: 0.000001 }), false);
+  assert.deepEqual((await readdir(path.join(small.dir, 'assets'))).sort(), ['css', 'js'], 'CSS and scripts are always saved');
+});
+
+test('a time limit stops the crawl but still builds templates', async () => {
+  const run = options({ out: path.join(out, 'time'), render: 'http', delay: 150, maxMinutes: 0.01 });
+  const { manifest } = await mimic(origin, run, false);
+  assert.ok(manifest.stats.pages < 20, `visited ${manifest.stats.pages}`);
+  assert.equal(manifest.templates[0]!.file, 'home.html');
+});

@@ -10,7 +10,7 @@ import { prettify } from './format.ts';
 import { type Fingerprint, fingerprint, groupLayouts, nameLayouts, type PageKind, pageKind } from './layout.ts';
 import { extractPartials, type Partial as SharedPart } from './partials.ts';
 import { buildTemplate } from './template.ts';
-import { canonical, inScope, looksLikePage, pageKey, resolve, sectionOf, siteDir, startUrls } from './url.ts';
+import { canonical, inScope, looksLikePage, pageFilter, pageKey, resolve, sameSite, sectionOf, siteDir, startUrls } from './url.ts';
 
 // The package is CommonJS and its types do not describe the default export correctly.
 const robotsParser = robotsParserModule as unknown as (
@@ -46,7 +46,7 @@ export interface Manifest {
   options: Options;
   templates: { file: string; title: string; source: string; pages: string[]; thumbnail?: string }[];
   partials: SharedPart[];
-  stats: { pages: number; assets: number; bytes: number };
+  stats: { pages: number; assets: number; bytes: number; skipped?: number };
   failedPages: { url: string; error: string }[];
   failedAssets: { url: string; error: string }[];
 }
@@ -109,9 +109,7 @@ export async function mimic(input: string, options: Options, force: boolean, hoo
     let done = 0;
     const report = (phase: Progress['phase']) =>
       hooks.progress?.({ phase, done, total: layouts.length, pages: crawl.pages.length, assets: assets.stats.saved });
-    const assets = new AssetStore(fetcher, temp, options.maxAssetMb * 1024 * 1024, options.concurrency * 2, options.format, () =>
-      report('building'),
-    );
+    const assets = new AssetStore(fetcher, temp, options, () => report('building'));
     report('building');
 
     const linkFor = createLinker(layouts, names, crawl.aliases, site, options);
@@ -151,7 +149,8 @@ export async function mimic(input: string, options: Options, force: boolean, hoo
       for (const t of templates) if (await exists(path.join(shots, thumb(t.file)))) t.thumbnail = `${THUMBNAILS}/${thumb(t.file)}`;
     }
 
-    const { saved, bytes, failed } = assets.stats;
+    const { saved, bytes, skipped, failed } = assets.stats;
+    if (skipped) log(`${skipped} file(s) left on the live site, as set in the options`, 'info');
     if (failed.length) log(`${failed.length} asset(s) could not be saved and still point to the live site (see mimic.json)`, 'warn');
     const manifest: Manifest = {
       source: site.href,
@@ -159,7 +158,7 @@ export async function mimic(input: string, options: Options, force: boolean, hoo
       options,
       templates,
       partials,
-      stats: { pages: crawl.pages.length, assets: saved, bytes },
+      stats: { pages: crawl.pages.length, assets: saved, bytes, skipped },
       failedPages: crawl.failed,
       failedAssets: failed,
     };
@@ -200,11 +199,14 @@ async function crawlSite(home: FetchedPage, site: URL, options: Options, fetcher
   /** Every URL key that led to a page, including redirects. */
   const aliases = new Map<string, Page>();
   const seen = new Set<string>();
-  const queue: { url: string; depth: number }[] = [];
+  const queue: { url: string; depth: number; requested?: boolean }[] = [];
   const sectionCount = new Map<string, number>();
   let active = 0;
   let attempts = 0;
   let nextSlot = 0;
+  const deadline = options.maxMinutes ? Date.now() + options.maxMinutes * 60_000 : Infinity;
+  const matches = pageFilter(options);
+  const wanted = (url: URL) => inScope(url, site, options) && matches(url);
 
   const text = (url: string) =>
     fetcher.get(url, 10 * 1024 * 1024).then(
@@ -230,7 +232,7 @@ async function crawlSite(home: FetchedPage, site: URL, options: Options, fetcher
 
   const enqueue = (url: URL, depth: number) => {
     if (depth > options.maxDepth || queue.length >= 20_000) return;
-    if (!inScope(url, site, options) || !looksLikePage(url)) return;
+    if (!wanted(url) || !looksLikePage(url)) return;
     const href = canonical(sameScheme(url));
     const key = pageKey(href);
     if (seen.has(key)) return;
@@ -284,7 +286,7 @@ async function crawlSite(home: FetchedPage, site: URL, options: Options, fetcher
     let best = 0;
     let bestScore = Infinity;
     for (const [i, item] of queue.entries()) {
-      const score = (sectionCount.get(sectionOf(item.url)) ?? 0) * 100 + item.depth;
+      const score = item.requested ? -1 : (sectionCount.get(sectionOf(item.url)) ?? 0) * 100 + item.depth;
       if (score < bestScore) {
         best = i;
         bestScore = score;
@@ -296,7 +298,23 @@ async function crawlSite(home: FetchedPage, site: URL, options: Options, fetcher
     return item!;
   };
 
+  // Read first, so a mistake here is reported before any crawling.
+  const requested = options.alsoVisit.map((address) => {
+    const text = address.trim();
+    const url = resolve(/^[a-z\d.-]+\.[a-z]{2,}(:\d+)?(\/|$)/i.test(text) ? `${site.protocol}//${text}` : text, site.href);
+    if (!url || !sameSite(url, site, options.subdomains)) throw new Error(`Extra page is not on ${site.host}: ${address}`);
+    return canonical(sameScheme(url));
+  });
+
   add(home, home.url, 0);
+  for (const url of requested) {
+    if (aliases.has(pageKey(url))) continue;
+    seen.add(pageKey(url));
+    const waiting = queue.find((item) => pageKey(item.url) === pageKey(url));
+    if (waiting) waiting.requested = true;
+    else if (allowed(url)) queue.push({ url, depth: 0, requested: true });
+    else log(`robots.txt does not allow ${url}`, 'warn');
+  }
   const sitemaps = robots.getSitemaps();
   for (const url of await readSitemaps(sitemaps.length ? sitemaps : [new URL('/sitemap.xml', site).href], text)) {
     const parsed = resolve(url, site.href);
@@ -307,13 +325,13 @@ async function crawlSite(home: FetchedPage, site: URL, options: Options, fetcher
   const worker = async () => {
     for (;;) {
       signal.throwIfAborted();
-      if (pages.length >= options.maxPages || attempts >= maxAttempts) return;
+      if (pages.length >= options.maxPages || attempts >= maxAttempts || Date.now() >= deadline) return;
       if (!queue.length || pages.length + active >= options.maxPages) {
         if (!active) return;
         await new Promise((r) => setTimeout(r, 25));
         continue;
       }
-      const { url, depth } = take();
+      const { url, depth, requested } = take();
       active++;
       attempts++;
       try {
@@ -322,7 +340,9 @@ async function crawlSite(home: FetchedPage, site: URL, options: Options, fetcher
         nextSlot = slot + delay;
         if (slot > now) await sleep(slot - now, signal);
         const page = await fetcher.page(url);
-        if (page && inScope(new URL(page.url), site, options)) add(page, url, depth);
+        if (!page) continue;
+        const target = new URL(page.url);
+        if (requested ? sameSite(target, site, options.subdomains) : wanted(target)) add(page, url, depth);
       } catch (e) {
         signal.throwIfAborted();
         failed.push({ url, error: (e as Error).message });
@@ -333,7 +353,8 @@ async function crawlSite(home: FetchedPage, site: URL, options: Options, fetcher
     }
   };
   await Promise.all(Array.from({ length: options.concurrency }, worker));
-  if (queue.length) log(`Page limit reached with ${queue.length} URL(s) left`, 'info');
+  if (Date.now() >= deadline) log(`Time limit reached after ${pages.length} page(s)`, 'warn');
+  else if (queue.length) log(`Page limit reached with ${queue.length} URL(s) left`, 'info');
   // Parallel fetches finish in any order; sorting makes results repeatable.
   const [first, ...rest] = pages;
   rest.sort((a, b) => a.depth - b.depth || (a.url < b.url ? -1 : 1));
@@ -387,9 +408,9 @@ function createLinker(
     }
   });
   return (url) => {
-    if (!inScope(url, site, options) || !looksLikePage(url)) return null;
     const page = aliases.get(pageKey(url.href));
     if (page) return fileOf.get(page)! + url.hash;
+    if (!inScope(url, site, options) || !looksLikePage(url)) return null;
     return usualTemplate(bySection.get(sectionOf(canonical(url)))) ?? '#';
   };
 }

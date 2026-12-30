@@ -68,6 +68,38 @@ export function inScope(url: URL, site: URL, options: { subdomains: boolean; who
   return `${url.pathname}/`.startsWith(folder);
 }
 
+/** Patterns starting with "/" match the path; others match from the host on. */
+export function checkPattern(pattern: string): void {
+  const text = pattern.trim().replace(/^https?:\/\//i, '');
+  if (!/^[/*]/.test(text) && !/^[^/]*[.:]/.test(text) && !/^localhost(\/|$)/i.test(text)) {
+    throw new Error(`Pattern "${pattern}" should start with "/", for example "/${text}"`);
+  }
+}
+
+function toRegExp(pattern: string): RegExp {
+  const text = pattern
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/^www\./i, '')
+    .replace(/\*+/g, '*');
+  return new RegExp(`^${text.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '.*')}$`, 'i');
+}
+
+/** Builds a test for the include and exclude patterns, in which "*" stands for anything. */
+export function pageFilter({ include, exclude }: { include: string[]; exclude: string[] }): (url: URL) => boolean {
+  const matcher = (patterns: string[]) => {
+    const rules = patterns.map((p) => ({ fromPath: p.trim().startsWith('/'), test: toRegExp(p) }));
+    return (url: URL) => {
+      // The added slash lets "/forum/*" cover "/forum" itself.
+      const paths = [url.pathname + url.search, ...(url.search ? [] : [`${url.pathname}/`])];
+      return rules.some(({ fromPath, test }) => paths.some((p) => test.test(fromPath ? p : bareHost(url.host) + p)));
+    };
+  };
+  const included = matcher(include);
+  const excluded = matcher(exclude);
+  return (url) => !excluded(url) && (!include.length || included(url));
+}
+
 export const looksLikePage = (url: URL) => !NON_PAGE.test(url.pathname);
 
 /** Groups URLs that are probably siblings: /blog/a and /blog/b are both "/blog". */

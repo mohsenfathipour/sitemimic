@@ -5,7 +5,7 @@ import { validate } from '../src/config.ts';
 import { needsJavaScript } from '../src/fetcher.ts';
 import { fingerprint, groupLayouts, nameLayouts, similarity } from '../src/layout.ts';
 import { rewriteSrcset } from '../src/template.ts';
-import { inScope, pageKey, sectionOf, startUrls } from '../src/url.ts';
+import { checkPattern, inScope, pageFilter, pageKey, sectionOf, startUrls } from '../src/url.ts';
 
 test('start URLs default to https, then http, and reject other schemes', () => {
   assert.deepEqual(startUrls('example.com'), ['https://example.com/', 'http://example.com/']);
@@ -100,4 +100,25 @@ test('a lone page joins its siblings when it is only missing a block', () => {
   ];
   const groups = groupLayouts(pages, 0.65).map((l) => l.members.map((m) => new URL(m.url).pathname));
   assert.deepEqual(groups, [['/'], ['/shop/a', '/shop/b', '/shop/c'], ['/team/d']]);
+});
+
+test('include and exclude patterns decide which pages are visited', () => {
+  const filter = pageFilter({ include: ['/blog/*', 'shop.a.com/*'], exclude: ['*/tag/*', '/blog/*?print=*'] });
+  const check = (url: string) => filter(new URL(url));
+  assert.equal(check('https://www.a.com/blog/x'), true);
+  assert.equal(check('https://a.com/blog'), true, 'the folder itself matches');
+  assert.equal(check('https://a.com/blogs'), false);
+  assert.equal(check('https://a.com/about'), false);
+  assert.equal(check('https://shop.a.com/x'), true);
+  assert.equal(check('https://a.com/blog/tag/x'), false, 'exclude wins');
+  assert.equal(check('https://a.com/blog/x?print=1'), false);
+  assert.equal(pageFilter({ include: [], exclude: ['/a.b'] })(new URL('https://a.com/axb')), true, 'dots are literal');
+});
+
+test('patterns that could never match are refused', () => {
+  assert.throws(() => checkPattern('forum/*'), /start with "\/"/);
+  for (const ok of ['/forum/*', '*.php', 'a.com/x', 'https://a.com/x', 'localhost:3000/x']) checkPattern(ok);
+  assert.throws(() => validate({ exclude: ['forum/*'] }), /start with/);
+  assert.throws(() => validate({ skipTypes: ['css'] }), /can contain/);
+  assert.throws(() => validate({ include: '/x' }), /list/);
 });
