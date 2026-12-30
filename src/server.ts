@@ -5,9 +5,9 @@ import { createServer, type IncomingMessage, type RequestListener, type ServerRe
 import path from 'node:path';
 import { type Access, accessKinds, validateAccess } from './access.ts';
 import { DEFAULTS, loadConfig, type Options, RANGES, saveConfig, VERSION, validate } from './config.ts';
-import { mimic, type Progress } from './engine.ts';
+import { describeStop, type Manifest, mimic, type Progress } from './engine.ts';
 import { deleteSite, getSite, listSites, zipSite } from './sites.ts';
-import { siteDir, startUrls } from './url.ts';
+import { discardUnfinished, listUnfinished, projectDir } from './store.ts';
 
 const PANEL_DIR = path.join(import.meta.dirname, '..', 'panel');
 const PANEL_FILES: Record<string, string> = {
@@ -55,11 +55,25 @@ interface Job {
   progress: Progress;
   logs: { level: string; message: string }[];
   error?: string;
+  /** Name of a stopped run of this site, which matches one in the list of unfinished runs. */
+  name: string;
   /** Folder name of the finished clone. */
   site?: string;
+  /** What the run left out, in a sentence. */
+  notice?: string;
+  stats?: Manifest['stats'];
+  traps?: Manifest['traps'];
 }
 
 class BadRequest extends Error {}
+
+function decode(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    throw new BadRequest('Bad path');
+  }
+}
 
 /** Starts the panel and, on the next port, a preview server for finished clones. */
 export async function startPanel(port: number): Promise<string> {
@@ -72,24 +86,37 @@ export async function startPanel(port: number): Promise<string> {
     let overrides: Partial<Options>;
     let access: Access;
     try {
-      key = siteDir(new URL(startUrls(body.url)[0]!));
       overrides = validate(body.options ?? {});
+      key = projectDir(body.url, overrides.name ?? '');
       access = validateAccess(body.access ?? {});
     } catch (e) {
       throw new BadRequest((e as Error).message);
     }
-    const options = { ...(await loadConfig()), ...overrides };
+    const options = { ...(await loadConfig()), name: '', ...overrides };
     if ([...jobs.values()].some((j) => j.key === key && j.job.status === 'running')) {
       throw new BadRequest(`${key} is already being cloned`);
     }
     const job: Job = {
       id: randomUUID(),
       url: body.url.trim(),
+      name: key,
       options,
       access: accessKinds(access),
       status: 'running',
       startedAt: new Date().toISOString(),
-      progress: { phase: 'crawling', done: 0, total: 0, pages: 0, assets: 0 },
+      progress: {
+        phase: 'crawling',
+        done: 0,
+        total: 0,
+        pages: 0,
+        found: 0,
+        failed: 0,
+        duplicates: 0,
+        assets: 0,
+        bytes: 0,
+        perMinute: null,
+        secondsLeft: null,
+      },
       logs: [],
     };
     const abort = new AbortController();
@@ -110,10 +137,14 @@ export async function startPanel(port: number): Promise<string> {
         progress: (p) => void (job.progress = p),
       },
       access,
+      body.resume === true,
     )
       .finally(() => (job.finishedAt = new Date().toISOString()))
       .then(
-        ({ dir }) => {
+        ({ dir, manifest }) => {
+          job.stats = manifest.stats;
+          job.traps = manifest.traps;
+          job.notice = describeStop(manifest.stats, options) ?? undefined;
           job.site = path.basename(dir);
           job.status = 'done';
         },
@@ -129,10 +160,12 @@ export async function startPanel(port: number): Promise<string> {
   const summaries = async () =>
     (await listSites(await outRoot())).map(({ name, manifest: m }) => ({
       name,
+      title: m.options?.name || name,
       source: m.source,
       createdAt: m.createdAt,
       stats: m.stats,
       templates: m.templates.length,
+      save: m.options?.save ?? 'templates',
       problems: m.failedAssets.length + m.failedPages.length,
       thumbnail: m.templates[0]?.thumbnail,
     }));
@@ -149,7 +182,8 @@ export async function startPanel(port: number): Promise<string> {
       return send(res, 200, await readFile(path.join(PANEL_DIR, asset)), MIME[path.extname(asset).slice(1)]!);
     }
     if (route === 'GET /api/state') {
-      return json(res, 200, { jobs: [...jobs.values()].map((j) => j.job).reverse(), sites: await summaries(), previewOrigin });
+      const [sites, unfinished] = await Promise.all([summaries(), listUnfinished(await outRoot())]);
+      return json(res, 200, { jobs: [...jobs.values()].map((j) => j.job).reverse(), sites, unfinished, previewOrigin });
     }
     if (route === 'GET /api/config')
       return json(res, 200, { config: await loadConfig(), defaults: DEFAULTS, ranges: RANGES, version: VERSION, out: await outRoot() });
@@ -173,9 +207,16 @@ export async function startPanel(port: number): Promise<string> {
       entry.abort.abort(new Error('Cancelled'));
       return json(res, 200, entry.job);
     }
-    const siteRoute = /^(GET|DELETE) \/api\/sites\/([\w.-]+)(\/zip)?$/.exec(route);
+    const discard = /^DELETE \/api\/unfinished\/([^/]+)$/.exec(route);
+    if (discard) {
+      return (await discardUnfinished(await outRoot(), decode(discard[1]!)))
+        ? json(res, 200, {})
+        : json(res, 404, { error: 'No such run' });
+    }
+    const siteRoute = /^(GET|DELETE) \/api\/sites\/([^/]+)(\/zip)?$/.exec(route);
     if (siteRoute) {
-      const [, method, name, zip] = siteRoute as unknown as [string, string, string, string?];
+      const [, method, encoded, zip] = siteRoute as unknown as [string, string, string, string?];
+      const name = decode(encoded);
       const site = await getSite(await outRoot(), name);
       if (!site) return json(res, 404, { error: 'No such site' });
       if (method === 'DELETE' && !zip) {
@@ -184,10 +225,13 @@ export async function startPanel(port: number): Promise<string> {
         return json(res, 200, {});
       }
       if (method === 'GET' && zip) {
-        res.writeHead(200, { 'content-type': 'application/zip', 'content-disposition': `attachment; filename="${name}.zip"` });
+        res.writeHead(200, {
+          'content-type': 'application/zip',
+          'content-disposition': `attachment; filename="${name.replace(/[^\w.-]/g, '_')}.zip"; filename*=UTF-8''${encodeURIComponent(name)}.zip`,
+        });
         return zipSite(site, res);
       }
-      if (method === 'GET') return json(res, 200, site);
+      if (method === 'GET') return json(res, 200, { ...site, notice: describeStop(site.manifest.stats, site.manifest.options) });
     }
     json(res, 404, { error: 'Not found' });
   };

@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
-import { readdir, readFile, rm } from 'node:fs/promises';
+import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Writable } from 'node:stream';
 import { Zip, ZipDeflate, ZipPassThrough } from 'fflate';
@@ -12,12 +12,19 @@ export interface Site {
   manifest: Manifest;
 }
 
+/** Parsed manifests by path: the panel asks often, and they are large when every page is saved. */
+const cache = new Map<string, { changed: number; manifest: Manifest }>();
+
 /** Finds a clone by folder name. Only folders holding a mimic.json count. */
 export async function getSite(root: string, name: string): Promise<Site | null> {
   if (name.startsWith('.') || path.basename(name) !== name || name.includes('\\')) return null;
   const dir = path.join(root, name);
   try {
-    const manifest = JSON.parse(await readFile(path.join(dir, 'mimic.json'), 'utf8')) as Manifest;
+    const file = path.join(dir, 'mimic.json');
+    const { mtimeMs: changed } = await stat(file);
+    const known = cache.get(file);
+    const manifest = known?.changed === changed ? known.manifest : (JSON.parse(await readFile(file, 'utf8')) as Manifest);
+    cache.set(file, { changed, manifest });
     return Array.isArray(manifest.templates) ? { name, dir, manifest } : null;
   } catch {
     return null;

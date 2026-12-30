@@ -1,30 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { access, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { access, constants, cp, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { load } from 'cheerio';
-import robotsParserModule from 'robots-parser';
 import { type Access, accessKinds, isPrivate, isRisky, NO_ACCESS } from './access.ts';
 import { AssetStore } from './assets.ts';
 import type { Options } from './config.ts';
-import { type FetchedPage, Fetcher, sleep } from './fetcher.ts';
+import { type Crawl, crawlSite, type Page } from './crawl.ts';
+import { type FetchedPage, Fetcher } from './fetcher.ts';
 import { prettify } from './format.ts';
-import { type Fingerprint, fingerprint, groupLayouts, nameLayouts, type PageKind, pageKind } from './layout.ts';
+import { groupLayouts, nameLayouts } from './layout.ts';
+import { Pace, runWorkers } from './pace.ts';
 import { extractPartials, type Partial as SharedPart } from './partials.ts';
-import { buildTemplate } from './template.ts';
-import { canonical, inScope, looksLikePage, pageFilter, pageKey, resolve, sameSite, sectionOf, siteDir, startUrls } from './url.ts';
-
-// The package is CommonJS and its types do not describe the default export correctly.
-const robotsParser = robotsParserModule as unknown as (
-  url: string,
-  body: string,
-) => {
-  isAllowed(url: string, ua: string): boolean | undefined;
-  getCrawlDelay(ua: string): number | undefined;
-  getSitemaps(): string[];
-};
+import { PageFiles } from './paths.ts';
+import { getUnfinished, lock, PageStore, partialDir, projectDir, type SavedPage, unlock, writeRun } from './store.ts';
+import { buildTemplate, type Links } from './template.ts';
+import type { Trap } from './traps.ts';
+import { canonical, inScope, looksLikePage, pageKey, sameSite, sectionOf, siteDir, startUrls } from './url.ts';
 
 const THUMBNAILS = '.thumbnails';
-export const ROBOTS_AGENT = 'SiteMimic';
 
 export interface Progress {
   phase: 'crawling' | 'building' | 'capturing' | 'done';
@@ -32,7 +24,17 @@ export interface Progress {
   done: number;
   total: number;
   pages: number;
+  /** Pages known so far, visited or not. */
+  found: number;
+  failed: number;
+  duplicates: number;
   assets: number;
+  /** Saved so far: pages, then also files. */
+  bytes: number;
+  /** How fast this phase goes, or null while that is unknown. */
+  perMinute: number | null;
+  /** Estimate for this phase, or null while that is unknown. */
+  secondsLeft: number | null;
 }
 
 export interface Hooks {
@@ -49,7 +51,19 @@ export interface Manifest {
   access?: string[];
   templates: { file: string; title: string; source: string; pages: string[]; thumbnail?: string }[];
   partials: SharedPart[];
-  stats: { pages: number; assets: number; bytes: number; skipped?: number };
+  stats: {
+    pages: number;
+    assets: number;
+    bytes: number;
+    skipped?: number;
+    /** The limit that ended the visit early, if one did, and how many found pages were left. */
+    stopped?: Crawl['stopped'];
+    unvisited?: number;
+    tooDeep?: number;
+    duplicates?: number;
+  };
+  /** Endless links that were not followed. */
+  traps?: Trap[];
   failedPages: { url: string; error: string }[];
   failedAssets: { url: string; error: string }[];
 }
@@ -57,13 +71,6 @@ export interface Manifest {
 export interface Result {
   dir: string;
   manifest: Manifest;
-}
-
-interface Page extends FetchedPage {
-  title: string;
-  kind: PageKind;
-  fingerprint: Fingerprint;
-  depth: number;
 }
 
 const exists = (p: string) =>
@@ -81,12 +88,25 @@ async function checkTarget(dir: string, force: boolean): Promise<void> {
   if (!force) throw new Error(`${dir} already exists. Turn on overwrite (--force) to replace it, including any edits you made.`);
 }
 
+/** Says in one sentence what a run left out, or returns null. */
+export function describeStop(stats: Manifest['stats'], options: Options): string | null {
+  const { stopped, unvisited = 0, tooDeep = 0 } = stats;
+  const pages = (n: number) => `${n} found page${n === 1 ? ' was' : 's were'} not visited`;
+  if (stopped === 'pages' && !options.maxPages) return `More links were found than can be tracked. ${pages(unvisited)}.`;
+  if (stopped === 'pages') return `Stopped at the page limit of ${options.maxPages}. ${pages(unvisited)}.`;
+  if (stopped === 'time') return `Stopped at the time limit. ${pages(unvisited)}.`;
+  if (stopped === 'failures') return `Stopped because too many pages failed. ${pages(unvisited)}.`;
+  if (tooDeep) return `${pages(tooDeep)} because of the link depth of ${options.maxDepth}.`;
+  return null;
+}
+
 export async function mimic(
   input: string,
   options: Options,
   force: boolean,
   hooks: Hooks = {},
   access: Access = NO_ACCESS,
+  resume = false,
 ): Promise<Result> {
   const signal = hooks.signal ?? new AbortController().signal;
   const log = hooks.log ?? (() => {});
@@ -94,74 +114,204 @@ export async function mimic(
   const candidates = startUrls(input).slice(0, isPrivate(access) ? 1 : undefined);
   const outRoot = path.resolve(options.out);
   // Checked now to fail fast, and again below in case the site redirects elsewhere.
-  await checkTarget(path.join(outRoot, siteDir(new URL(candidates[0]!))), force);
+  await checkTarget(path.join(outRoot, siteDir(new URL(candidates[0]!), options.name)), force);
+
+  const everyPage = options.save === 'pages';
+  const name = projectDir(input, options.name);
+  // Runs that can be resumed work in a folder that the next run can find.
+  const work = everyPage ? partialDir(outRoot, name) : path.join(outRoot, `.tmp-${randomUUID()}`);
+  if (resume && !everyPage) throw new Error('Only runs that save every page can be resumed (--save pages)');
+  const earlier = everyPage ? await getUnfinished(outRoot, name) : null;
+  if (resume) {
+    if (!earlier) throw new Error(`There is no stopped run of ${name} to resume`);
+    if (pageKey(earlier.source) !== pageKey(candidates[0]!))
+      throw new Error(`The stopped run started at ${earlier.source}. Use that address.`);
+    const missing = earlier.access.filter((kind) => !accessKinds(access).includes(kind));
+    if (missing.length) throw new Error(`The stopped run used: ${missing.join(', ')}. Those details are never saved, so enter them again.`);
+  } else if (earlier && !force) {
+    throw new Error(
+      `A stopped run of ${name} has ${earlier.pages} saved page(s). Resume it (--resume), or replace it and start over (--force).`,
+    );
+  }
+  if (everyPage) await lock(work);
 
   const fetcher = new Fetcher(options, access, new URL(candidates[0]!), signal, (m) => log(m, 'warn'));
-  const temp = path.join(outRoot, `.tmp-${randomUUID()}`);
+  const store = new PageStore(work);
+  let visited = 0;
+  let left: number | undefined;
+  // An earlier stopped run is only given up once the new one has reached the site.
+  let keep = earlier !== null;
+  let isReady = false;
+  let assets: AssetStore | undefined;
   try {
-    const home = await openHome(candidates, fetcher, signal);
-    const site = new URL(home.url);
-    const dir = path.join(outRoot, siteDir(site));
+    let home: FetchedPage | null = null;
+    if (!resume) {
+      home = await openHome(candidates, fetcher, signal);
+      await checkTarget(path.join(outRoot, siteDir(new URL(home.url), options.name)), force);
+      if (everyPage) {
+        await rm(work, { recursive: true, force: true });
+        keep = false;
+        await lock(work);
+      }
+    }
+    const saved = await store.open();
+    const first = saved.find((s): s is SavedPage => 'id' in s);
+    if (!home && !first) throw new Error(`The stopped run of ${name} has no usable pages. Start over with --force.`);
+    const site = new URL(home?.url ?? first!.url);
+    const dir = path.join(outRoot, siteDir(site, options.name));
     await checkTarget(dir, force);
-    log(`Cloning ${site.href}`, 'info');
+    const info = { source: candidates[0]!, options, access: accessKinds(access), startedAt: new Date().toISOString() };
+    if (everyPage) await writeRun(work, info);
+    isReady = true;
+    log(resume ? `Resuming ${site.href} with ${saved.filter((s) => 'id' in s).length} saved page(s)` : `Cloning ${site.href}`, 'info');
     if (!options.wholeSite && site.pathname.lastIndexOf('/') > 0) {
       log(`Staying inside ${new URL('.', site).pathname}`, 'info');
     }
 
-    const crawl = await crawlSite(home, site, options, isPrivate(access), fetcher, signal, hooks);
+    const isLoggedIn = isPrivate(access);
+    let found = 0;
+    const crawl = await crawlSite({
+      home,
+      saved,
+      site,
+      options,
+      isLoggedIn,
+      fetcher,
+      store,
+      signal,
+      hooks: {
+        ...hooks,
+        progress: (p) => {
+          visited = p.pages;
+          found = p.found;
+          left = p.found - p.pages;
+          hooks.progress?.(p);
+        },
+      },
+    });
     signal.throwIfAborted();
+    visited = crawl.pages.length;
+    left = crawl.unvisited;
+    for (const { rule, count, example } of crawl.traps) log(`${rule}: ${count} link(s) not followed, such as ${example}`, 'warn');
 
-    const layouts = groupLayouts(crawl.pages, options.similarity);
-    const names = nameLayouts(layouts, crawl.known);
-    log(`Found ${layouts.length} layout(s) in ${crawl.pages.length} page(s)`, 'info');
+    const built = path.join(work, 'site');
+    const files = path.join(work, 'files');
+    await rm(built, { recursive: true, force: true });
+    await rm(path.join(files, 'assets/css'), { recursive: true, force: true });
+    await mkdir(built, { recursive: true });
 
-    await mkdir(temp, { recursive: true });
     let done = 0;
+    let total = 0;
+    let pace = new Pace();
+    const pageBytes = crawl.pages.reduce((sum, p) => sum + p.bytes, 0);
     const report = (phase: Progress['phase']) =>
-      hooks.progress?.({ phase, done, total: layouts.length, pages: crawl.pages.length, assets: assets.stats.saved });
-    const assets = new AssetStore(fetcher, temp, options, () => report('building'));
-    report('building');
-
-    const linkFor = createLinker(layouts, names, crawl.aliases, site, options);
-    const templates: Manifest['templates'] = [];
-    const built = new Map<string, string>();
-    for (const [i, { representative, members }] of layouts.entries()) {
-      signal.throwIfAborted();
-      const file = `${names[i]}.html`;
-      built.set(file, await buildTemplate(representative, options, assets, linkFor));
-      templates.push({ file, title: representative.title, source: representative.url, pages: members.map((m) => m.url) });
-      log(`${file}: ${members.length} page(s), from ${representative.url}`, 'info');
+      hooks.progress?.({
+        phase,
+        done,
+        total,
+        pages: crawl.pages.length,
+        found,
+        failed: crawl.failed.length,
+        duplicates: crawl.duplicates,
+        assets: assetStore.stats.saved,
+        bytes: pageBytes + assetStore.stats.bytes,
+        perMinute: pace.rate === null ? null : Math.round(pace.rate * 60),
+        secondsLeft: pace.secondsFor(total - done),
+      });
+    const assetStore = new AssetStore(fetcher, files, options, () => report('building'));
+    assets = assetStore;
+    if (everyPage) await assetStore.resume(path.join(work, 'assets.jsonl'));
+    const finished = (phase: Progress['phase']) => {
       done++;
+      pace.tick();
+      report(phase);
+    };
+    const isFile = (url: URL) => sameSite(url, site, options.subdomains) && !looksLikePage(url) && !(isLoggedIn && isRisky(url));
+    const templates: Manifest['templates'] = [];
+    let partials: SharedPart[] = [];
+
+    if (everyPage) {
+      total = crawl.pages.length;
       report('building');
+      const names = new PageFiles(site);
+      const fileOf = new Map(crawl.pages.map((page) => [page, names.add(page.url)] as const));
+      const links: Links = { page: createLinker(crawl.aliases, fileOf, site, options, () => undefined), isFile };
+      for (const page of crawl.pages) templates.push({ file: fileOf.get(page)!, title: page.title, source: page.url, pages: [page.url] });
+      const queue = crawl.pages.values();
+      const worker = async (isOver: () => boolean) => {
+        for (const page of queue) {
+          if (isOver()) return;
+          signal.throwIfAborted();
+          const file = fileOf.get(page)!;
+          const input = { html: await store.html(page.id), url: page.url, rendered: page.rendered };
+          const html = await buildTemplate(input, options, assetStore, links, path.posix.dirname(file).replace(/^\.$/, ''));
+          await mkdir(path.dirname(path.join(built, file)), { recursive: true });
+          await writeFile(path.join(built, file), options.format ? await prettify(html, 'html') : html);
+          finished('building');
+        }
+      };
+      await runWorkers(options.concurrency, worker);
+    } else {
+      const layouts = groupLayouts(crawl.pages, options.similarity);
+      const names = nameLayouts(layouts, crawl.known);
+      log(`Found ${layouts.length} layout(s) in ${crawl.pages.length} page(s)`, 'info');
+      total = layouts.length;
+      report('building');
+      const fileOf = new Map<Page, string>();
+      layouts.forEach(({ members }, i) => {
+        for (const page of members) fileOf.set(page, `${names[i]}.html`);
+      });
+      const links: Links = { page: createLinker(crawl.aliases, fileOf, site, options, siblingTemplate(fileOf, crawl.pages[0]!)), isFile };
+      const html = new Map<string, string>();
+      for (const { representative, members } of layouts) {
+        signal.throwIfAborted();
+        const file = fileOf.get(representative)!;
+        const input = { html: await store.html(representative.id), url: representative.url, rendered: representative.rendered };
+        html.set(file, await buildTemplate(input, options, assetStore, links));
+        templates.push({ file, title: representative.title, source: representative.url, pages: members.map((m) => m.url) });
+        log(`${file}: ${members.length} page(s), from ${representative.url}`, 'info');
+        finished('building');
+      }
+      const parts = extractPartials(html);
+      partials = parts.partials;
+      if (partials.length) await mkdir(path.join(built, 'partials'), { recursive: true });
+      for (const [file, text] of [...html, ...parts.files]) {
+        signal.throwIfAborted();
+        await writeFile(path.join(built, file), options.format ? await prettify(text, 'html') : text);
+      }
     }
-    const { files: partFiles, partials } = extractPartials(built);
-    if (partials.length) await mkdir(path.join(temp, 'partials'), { recursive: true });
-    for (const [file, html] of [...built, ...partFiles]) {
-      signal.throwIfAborted();
-      await writeFile(path.join(temp, file), options.format ? await prettify(html, 'html') : html);
-    }
-    await assets.drain();
+    await assetStore.drain();
     signal.throwIfAborted();
+
+    // Kept while there is more to visit, so a higher limit can continue from here.
+    keep = everyPage && Boolean(crawl.stopped);
+    if (await exists(files)) {
+      // On disks that support it, the copy shares its space with the original.
+      await cp(files, built, { recursive: true, mode: constants.COPYFILE_FICLONE });
+      for (const file of assetStore.leftovers) await rm(path.join(built, file), { force: true });
+    }
 
     if (options.thumbnails) {
+      // With every page saved, one picture for the list of sites is enough.
+      const shown = everyPage ? templates.slice(0, 1) : templates;
       done = 0;
+      total = shown.length;
+      pace = new Pace();
       report('capturing');
-      const shots = path.join(temp, THUMBNAILS);
+      const shots = path.join(built, THUMBNAILS);
       await mkdir(shots, { recursive: true });
-      const thumb = (file: string) => file.replace(/html$/, 'jpg');
+      const thumb = (file: string) => file.replaceAll('/', '-').replace(/html$/, 'jpg');
       await fetcher.screenshots(
-        templates.map((t) => ({ from: path.join(temp, t.file), to: path.join(shots, thumb(t.file)) })),
-        () => {
-          done++;
-          report('capturing');
-        },
+        shown.map((t) => ({ from: path.join(built, t.file), to: path.join(shots, thumb(t.file)) })),
+        () => finished('capturing'),
       );
-      for (const t of templates) if (await exists(path.join(shots, thumb(t.file)))) t.thumbnail = `${THUMBNAILS}/${thumb(t.file)}`;
+      for (const t of shown) if (await exists(path.join(shots, thumb(t.file)))) t.thumbnail = `${THUMBNAILS}/${thumb(t.file)}`;
     }
 
-    const { saved, bytes, skipped, failed } = assets.stats;
+    const { saved: savedAssets, bytes, skipped, failed } = assetStore.stats;
     if (skipped) log(`${skipped} file(s) left on the live site, as set in the options`, 'info');
     if (failed.length) log(`${failed.length} asset(s) could not be saved and still point to the live site (see mimic.json)`, 'warn');
+    const { stopped, unvisited, tooDeep, duplicates } = crawl;
     const manifest: Manifest = {
       source: site.href,
       createdAt: new Date().toISOString(),
@@ -169,22 +319,54 @@ export async function mimic(
       ...(accessKinds(access).length ? { access: accessKinds(access) } : {}),
       templates,
       partials,
-      stats: { pages: crawl.pages.length, assets: saved, bytes, skipped },
+      stats: {
+        pages: crawl.pages.length,
+        assets: savedAssets,
+        bytes,
+        skipped,
+        ...(stopped ? { stopped } : {}),
+        unvisited,
+        tooDeep,
+        duplicates,
+      },
+      ...(crawl.traps.length ? { traps: crawl.traps } : {}),
       failedPages: crawl.failed,
       failedAssets: failed,
     };
-    await writeFile(path.join(temp, 'mimic.json'), JSON.stringify(manifest, null, 2) + '\n');
+    await writeFile(path.join(built, 'mimic.json'), JSON.stringify(manifest, null, 2) + '\n');
+    const notice = describeStop(manifest.stats, options);
+    if (notice) log(notice + (keep ? ' Raise the limit and resume (--resume) to continue.' : ''), 'warn');
 
     // Swapped in only now, so a failed or cancelled run leaves the old copy alone.
     await checkTarget(dir, force);
     await rm(dir, { recursive: true, force: true });
-    await rename(temp, dir);
-    done = layouts.length;
+    await rename(built, dir);
+    if (keep) await writeRun(work, { ...info, stoppedAt: manifest.createdAt, pages: visited, left: unvisited });
+    done = total;
     report('done');
+    isReady = false;
     return { dir, manifest };
+  } catch (e) {
+    await assets?.drain().catch(() => {}); // nothing may still be writing below
+    keep ||= everyPage && isReady && visited > 0;
+    if (keep && isReady) {
+      const info = { source: candidates[0]!, options, access: accessKinds(access), startedAt: new Date().toISOString() };
+      await writeRun(work, {
+        ...info,
+        stoppedAt: info.startedAt,
+        ...(visited ? { pages: visited } : {}),
+        ...(left === undefined ? {} : { left }),
+      }).catch(() => {});
+      log(
+        `${visited || 'The'} visited page(s) are kept. Continue with: mimic ${input}${options.name ? ` --name "${options.name}"` : ''} --resume`,
+        'warn',
+      );
+    }
+    throw e;
   } finally {
     await fetcher.close();
-    await rm(temp, { recursive: true, force: true });
+    if (keep) await unlock(work);
+    else await rm(work, { recursive: true, force: true });
   }
 }
 
@@ -203,233 +385,46 @@ async function openHome(candidates: string[], fetcher: Fetcher, signal: AbortSig
   throw new Error(`Could not open ${candidates[0]}: ${(error as Error).message}`);
 }
 
-async function crawlSite(
-  home: FetchedPage,
-  site: URL,
-  options: Options,
-  isLoggedIn: boolean,
-  fetcher: Fetcher,
-  signal: AbortSignal,
-  hooks: Hooks,
-) {
-  const log = hooks.log ?? (() => {});
-  const pages: Page[] = [];
-  const failed: Manifest['failedPages'] = [];
-  /** Every URL key that led to a page, including redirects. */
-  const aliases = new Map<string, Page>();
-  const seen = new Set<string>();
-  const queue: { url: string; depth: number; requested?: boolean }[] = [];
-  const sectionCount = new Map<string, number>();
-  let active = 0;
-  let attempts = 0;
-  let nextSlot = 0;
-  const deadline = options.maxMinutes ? Date.now() + options.maxMinutes * 60_000 : Infinity;
-  const matches = pageFilter(options);
-  const wanted = (url: URL) => inScope(url, site, options) && matches(url) && !(isLoggedIn && isRisky(url));
-
-  const text = (url: string) =>
-    fetcher.get(url, 10 * 1024 * 1024).then(
-      (r) => (/html/i.test(r.contentType) ? '' : r.body.toString('utf8')),
-      () => '',
-    );
-  const robotsUrl = new URL('/robots.txt', site).href;
-  const robots = robotsParser(robotsUrl, await text(robotsUrl));
-  signal.throwIfAborted();
-  const allowed = (url: string) => {
-    if (!options.respectRobots) return true;
-    // Rules only cover the host they came from; undefined means "no rule applies".
-    return robots.isAllowed(new URL(new URL(url).pathname + new URL(url).search, site).href, ROBOTS_AGENT) !== false;
-  };
-  if (!allowed(home.url)) {
-    throw new Error(
-      'robots.txt does not allow cloning this site. If you have permission, turn off "respect robots.txt" (--ignore-robots).',
-    );
-  }
-  const delay = options.respectRobots
-    ? Math.max(options.delay, Math.min((robots.getCrawlDelay(ROBOTS_AGENT) ?? 0) * 1000, 30_000))
-    : options.delay;
-
-  const enqueue = (url: URL, depth: number) => {
-    if (depth > options.maxDepth || queue.length >= 20_000) return;
-    if (!wanted(url) || !looksLikePage(url)) return;
-    const href = canonical(sameScheme(url));
-    const key = pageKey(href);
-    if (seen.has(key)) return;
-    seen.add(key);
-    if (allowed(href)) queue.push({ url: href, depth });
-  };
-
-  /** Some sites still link or redirect to http:// on the same host; treat it as one site. */
-  const sameScheme = (href: string | URL) => {
-    const url = new URL(href);
-    if (url.host === site.host) url.protocol = site.protocol;
-    return url;
-  };
-
-  const add = (result: FetchedPage, requested: string, depth: number) => {
-    const fetched = { ...result, url: sameScheme(result.url).href };
-    const key = pageKey(fetched.url);
-    const known = aliases.get(key);
-    if (known) {
-      aliases.set(pageKey(requested), known);
-      return;
-    }
-    const $ = load(fetched.html);
-    const page: Page = {
-      ...fetched,
-      depth,
-      title: $('title').first().text().trim(),
-      kind: pageKind($),
-      fingerprint: fingerprint($),
-    };
-    pages.push(page);
-    seen.add(key);
-    aliases.set(key, page).set(pageKey(requested), page);
-    const base = resolve($('base[href]').attr('href'), fetched.url)?.href ?? fetched.url;
-    $('a[href], area[href]').each((_, el) => {
-      const url = resolve($(el).attr('href'), base);
-      if (url) enqueue(url, depth + 1);
-    });
-    log(`Fetched ${fetched.url}${fetched.rendered ? ' (browser)' : ''}`, 'info');
-    hooks.progress?.({
-      phase: 'crawling',
-      done: pages.length,
-      total: Math.min(options.maxPages, pages.length + active + queue.length),
-      pages: pages.length,
-      assets: 0,
-    });
-  };
-
-  /** Takes the next URL from the least-visited section, so 1,000 blog posts cannot crowd out other layouts. */
-  const take = () => {
-    let best = 0;
-    let bestScore = Infinity;
-    for (const [i, item] of queue.entries()) {
-      const score = item.requested ? -1 : (sectionCount.get(sectionOf(item.url)) ?? 0) * 100 + item.depth;
-      if (score < bestScore) {
-        best = i;
-        bestScore = score;
-      }
-    }
-    const [item] = queue.splice(best, 1);
-    const section = sectionOf(item!.url);
-    sectionCount.set(section, (sectionCount.get(section) ?? 0) + 1);
-    return item!;
-  };
-
-  // Read first, so a mistake here is reported before any crawling.
-  const requested = options.alsoVisit.map((address) => {
-    const text = address.trim();
-    const url = resolve(/^[a-z\d.-]+\.[a-z]{2,}(:\d+)?(\/|$)/i.test(text) ? `${site.protocol}//${text}` : text, site.href);
-    if (!url || !sameSite(url, site, options.subdomains)) throw new Error(`Extra page is not on ${site.host}: ${address}`);
-    return canonical(sameScheme(url));
-  });
-
-  add(home, home.url, 0);
-  for (const url of requested) {
-    if (aliases.has(pageKey(url))) continue;
-    seen.add(pageKey(url));
-    const waiting = queue.find((item) => pageKey(item.url) === pageKey(url));
-    if (waiting) waiting.requested = true;
-    else if (allowed(url)) queue.push({ url, depth: 0, requested: true });
-    else log(`robots.txt does not allow ${url}`, 'warn');
-  }
-  const sitemaps = robots.getSitemaps();
-  for (const url of await readSitemaps(sitemaps.length ? sitemaps : [new URL('/sitemap.xml', site).href], text)) {
-    const parsed = resolve(url, site.href);
-    if (parsed) enqueue(parsed, 1);
-  }
-
-  const maxAttempts = options.maxPages * 2 + 20;
-  const worker = async () => {
-    for (;;) {
-      signal.throwIfAborted();
-      if (pages.length >= options.maxPages || attempts >= maxAttempts || Date.now() >= deadline) return;
-      if (!queue.length || pages.length + active >= options.maxPages) {
-        if (!active) return;
-        await new Promise((r) => setTimeout(r, 25));
-        continue;
-      }
-      const { url, depth, requested } = take();
-      active++;
-      attempts++;
-      try {
-        const now = Date.now();
-        const slot = Math.max(now, nextSlot);
-        nextSlot = slot + delay;
-        if (slot > now) await sleep(slot - now, signal);
-        const page = await fetcher.page(url);
-        if (!page) continue;
-        const target = new URL(page.url);
-        if (requested ? sameSite(target, site, options.subdomains) : wanted(target)) add(page, url, depth);
-      } catch (e) {
-        signal.throwIfAborted();
-        failed.push({ url, error: (e as Error).message });
-        log(`Skipped ${url}: ${(e as Error).message}`, 'warn');
-      } finally {
-        active--;
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: options.concurrency }, worker));
-  if (Date.now() >= deadline) log(`Time limit reached after ${pages.length} page(s)`, 'warn');
-  else if (queue.length) log(`Page limit reached with ${queue.length} URL(s) left`, 'info');
-  // Parallel fetches finish in any order; sorting makes results repeatable.
-  const [first, ...rest] = pages;
-  rest.sort((a, b) => a.depth - b.depth || (a.url < b.url ? -1 : 1));
-  return { pages: [first!, ...rest], aliases, failed, known: [...seen].map((key) => `${site.protocol}//${key}`) };
-}
-
-async function readSitemaps(urls: string[], text: (url: string) => Promise<string>): Promise<string[]> {
-  const found: string[] = [];
-  const todo = urls.slice(0, 10);
-  for (let i = 0; i < todo.length && i < 20 && found.length < 10_000; i++) {
-    const $ = load(await text(todo[i]!), { xml: true });
-    $('sitemap > loc').each((_, el) => void todo.push($(el).text().trim()));
-    $('url > loc').each((_, el) => void found.push($(el).text().trim()));
-  }
-  return found.slice(0, 10_000);
-}
-
 /**
- * The template nearly all visited pages of a section use, if there is one. A folder
- * of different designs says nothing about the pages that were not visited.
+ * For pages that were not visited: the template nearly all visited siblings use, if
+ * there is one. A folder of different designs says nothing about its other pages.
  */
-function usualTemplate(counts: Map<string, number> | undefined): string | undefined {
-  if (!counts) return undefined;
-  const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
-  return total < 2 ? undefined : [...counts].find(([, n]) => n / total >= 0.8)?.[0];
+function siblingTemplate(fileOf: Map<Page, string>, home: Page): (url: URL) => string | undefined {
+  const bySection = new Map<string, Map<string, number>>();
+  for (const [page, file] of fileOf) {
+    if (page === home) continue;
+    const section = sectionOf(page.url);
+    const counts = bySection.get(section) ?? new Map<string, number>();
+    counts.set(file, (counts.get(file) ?? 0) + 1);
+    bySection.set(section, counts);
+  }
+  return (url) => {
+    const counts = bySection.get(sectionOf(canonical(url)));
+    if (!counts) return undefined;
+    const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
+    return total < 2 ? undefined : [...counts].find(([, n]) => n / total >= 0.8)?.[0];
+  };
 }
 
 /**
- * Maps a link to the template that stands in for its target. A page that was not
- * visited uses its siblings' template when they agree on one, and "#" otherwise.
- * Returns null for links that leave the clone.
+ * Maps a link to the local file for its target. A page that was not visited gets
+ * the `guess`, then the same page without its parameters (a sorted or filtered
+ * list), then "#". Returns null for links that leave the clone.
  */
 function createLinker(
-  layouts: { members: Page[] }[],
-  names: string[],
   aliases: Map<string, Page>,
+  fileOf: Map<Page, string>,
   site: URL,
   options: Options,
-): (url: URL) => string | null {
-  const fileOf = new Map<Page, string>();
-  const bySection = new Map<string, Map<string, number>>();
-  layouts.forEach(({ members }, i) => {
-    const file = `${names[i]}.html`;
-    for (const page of members) {
-      fileOf.set(page, file);
-      if (i === 0) continue;
-      const section = sectionOf(page.url);
-      const counts = bySection.get(section) ?? new Map<string, number>();
-      counts.set(file, (counts.get(file) ?? 0) + 1);
-      bySection.set(section, counts);
-    }
-  });
+  guess: (url: URL) => string | undefined,
+): Links['page'] {
   return (url) => {
     const page = aliases.get(pageKey(url.href));
     if (page) return fileOf.get(page)! + url.hash;
     if (!inScope(url, site, options) || !looksLikePage(url)) return null;
-    return usualTemplate(bySection.get(sectionOf(canonical(url)))) ?? '#';
+    const guessed = guess(url);
+    if (guessed) return guessed;
+    const plain = url.search ? aliases.get(pageKey(url.origin + url.pathname)) : undefined;
+    return plain ? fileOf.get(plain)! : '#';
   };
 }

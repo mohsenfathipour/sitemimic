@@ -124,6 +124,19 @@ test('downloads a ZIP without internal files', async () => {
   assert.equal(new TextDecoder().decode(files['demo.test/home.html']), '<h1>Demo</h1>');
 });
 
+test('serves projects whose folder is not plain ASCII', async () => {
+  const dir = path.join(cwd, 'mimics', 'پروژه');
+  await mkdir(dir);
+  await writeFile(path.join(dir, 'home.html'), 'x');
+  await writeFile(path.join(dir, 'mimic.json'), await readFile(path.join(cwd, 'mimics', 'demo.test', 'mimic.json')));
+  const url = `${base}/api/sites/${encodeURIComponent('پروژه')}`;
+  assert.equal((await fetch(url)).status, 200);
+  assert.equal((await fetch(`${url}/zip`)).status, 200);
+  assert.equal((await fetch(`${base}/api/sites/..%2Fmimics`)).status, 404);
+  assert.equal((await fetch(`${base}/api/sites/%ff`)).status, 400);
+  assert.equal((await fetch(url, { method: 'DELETE' })).status, 200);
+});
+
 test('deletes clones, and nothing else', async () => {
   const del = (name: string) => fetch(`${base}/api/sites/${name}`, { method: 'DELETE' });
   assert.equal((await del('not-a-clone')).status, 404);

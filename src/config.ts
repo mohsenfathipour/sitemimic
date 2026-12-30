@@ -1,14 +1,19 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { checkPattern } from './url.ts';
+import { checkPattern, siteDir } from './url.ts';
 
 export type AssetKind = 'images' | 'fonts' | 'media' | 'other';
 const ASSET_KINDS = ['images', 'fonts', 'media', 'other'];
 
 export interface Options {
+  /** Project name, which also names the folder. Empty uses the site's address. */
+  name: string;
+  /** One clean file per layout, or one file per page at its original path. */
+  save: 'templates' | 'pages';
   render: 'auto' | 'browser' | 'http';
   scripts: 'auto' | 'keep' | 'strip';
+  /** 0 means no limit, which also lifts maxDepth. */
   maxPages: number;
   /** Stop visiting pages after this long, then build what was found. 0 means no limit. */
   maxMinutes: number;
@@ -43,6 +48,8 @@ export interface Options {
   /** Visit the whole site even when the start address is inside a folder. */
   wholeSite: boolean;
   respectRobots: boolean;
+  /** Stop following links that a site can generate forever, such as calendars. */
+  trapGuard: boolean;
   stripTrackers: boolean;
   /** Pretty-print HTML and CSS. */
   format: boolean;
@@ -55,9 +62,11 @@ export interface Options {
 export const VERSION: string = createRequire(import.meta.url)('../package.json').version;
 
 export const DEFAULTS: Options = {
+  name: '',
+  save: 'templates',
   render: 'auto',
   scripts: 'auto',
-  maxPages: 100,
+  maxPages: 0,
   maxMinutes: 0,
   maxDepth: 5,
   concurrency: 4,
@@ -77,6 +86,7 @@ export const DEFAULTS: Options = {
   subdomains: false,
   wholeSite: false,
   respectRobots: true,
+  trapGuard: true,
   stripTrackers: true,
   format: true,
   thumbnails: true,
@@ -85,7 +95,7 @@ export const DEFAULTS: Options = {
 };
 
 export const RANGES: Record<string, [min: number, max: number, integer: boolean]> = {
-  maxPages: [1, 2000, true],
+  maxPages: [0, 100_000, true],
   maxDepth: [0, 50, true],
   concurrency: [1, 16, true],
   delay: [0, 60_000, true],
@@ -98,6 +108,7 @@ export const RANGES: Record<string, [min: number, max: number, integer: boolean]
   similarity: [0.1, 1, false],
 };
 const CHOICES: Record<string, string[]> = {
+  save: ['templates', 'pages'],
   render: ['auto', 'browser', 'http'],
   scripts: ['auto', 'keep', 'strip'],
 };
@@ -105,6 +116,10 @@ const CHOICES: Record<string, string[]> = {
 function validateText(key: string, value: string): void {
   if (key === 'language') {
     if (value && !/^[a-z*][a-z\d,;=.*\- ]*$/i.test(value)) throw new Error('language should look like "fr" or "fr-FR,fr;q=0.9"');
+  } else if (key === 'name') {
+    if (!value) return;
+    if (value.length > 80 || /\p{Cc}/u.test(value)) throw new Error('The project name must be one line of up to 80 characters');
+    if (!siteDir(new URL('http://x'), value)) throw new Error('The project name needs at least one letter or number');
   } else if (key === 'proxy') {
     if (!value) return;
     const url = URL.canParse(value) ? new URL(value) : null;

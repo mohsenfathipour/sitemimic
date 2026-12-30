@@ -1,4 +1,6 @@
 const TRACKING_PARAM = /^(utm_.*|gclid|fbclid|msclkid|mc_[ce]id|_ga|_gl|igshid|replytocom)$/i;
+/** Identifies the visitor, not the page. */
+const SESSION_PARAM = /^(phpsessid|jsessionid|aspsessionid.*|session_?id|cfid|cftoken)$/i;
 const NON_PAGE =
   /\.(jpe?g|png|gif|webp|avif|svg|ico|bmp|css|m?js|json|xml|rss|atom|txt|pdf|zip|gz|tar|rar|7z|dmg|exe|docx?|xlsx?|pptx?|csv|mp[34]|m4[av]|webm|ogg|wav|mov|avi|woff2?|ttf|otf|eot)$/i;
 export const IMAGE = /\.(jpe?g|png|gif|webp|avif|svg)$/i;
@@ -33,11 +35,18 @@ export function resolve(href: string | undefined, base: string): URL | null {
   }
 }
 
-/** The URL to request: no fragment and no tracking parameters. */
+/** The URL to request: no fragment, and no tracking, session or repeated parameters. */
 export function canonical(url: URL): string {
   const u = new URL(url);
   u.hash = '';
-  for (const name of [...u.searchParams.keys()]) if (TRACKING_PARAM.test(name)) u.searchParams.delete(name);
+  if (/;jsessionid=/i.test(u.pathname)) u.pathname = u.pathname.replace(/;jsessionid=[^/;]*/gi, '');
+  // Left as written unless something has to go, since some servers are picky about encoding.
+  const pairs = [...u.searchParams];
+  const kept = pairs.filter(
+    ([name, value], i) =>
+      !TRACKING_PARAM.test(name) && !SESSION_PARAM.test(name) && pairs.findIndex(([n, v]) => n === name && v === value) === i,
+  );
+  if (kept.length < pairs.length || u.href.endsWith('?')) u.search = new URLSearchParams(kept).toString();
   return u.href;
 }
 
@@ -46,9 +55,10 @@ export const cleanPath = (url: URL) => url.pathname.replace(/\/index\.(html?|php
 
 export const bareHost = (host: string) => host.replace(/^www\./, '');
 
-/** Identity of a page: ignores scheme, "www.", trailing slashes and index files. */
+/** Identity of a page: ignores scheme, "www.", trailing slashes, index files and the order of parameters. */
 export function pageKey(href: string): string {
   const u = new URL(canonical(new URL(href)));
+  u.searchParams.sort();
   return bareHost(u.host) + (cleanPath(u) || '/') + u.search;
 }
 
@@ -115,5 +125,16 @@ export function sectionOf(href: string): string {
   return bareHost(u.host) + parts.join('/');
 }
 
-/** Folder name for a site, safe on every OS. */
-export const siteDir = (site: URL) => bareHost(site.host).replace(/[^a-z\d.-]/gi, '_');
+/** Folder name for a project, safe on every OS. Without a name of its own, a project is called after the site. */
+export function siteDir(site: URL, name = ''): string {
+  if (!name) return bareHost(site.host).replace(/[^a-z\d.-]/gi, '_');
+  return [
+    ...name
+      .normalize('NFC')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{M}\p{N}._-]+/gu, '-'),
+  ]
+    .slice(0, 60)
+    .join('')
+    .replace(/^[-.]+|[-.]+$/g, '');
+}

@@ -1,6 +1,7 @@
 import { type CheerioAPI, load } from 'cheerio';
 import type { AssetStore } from './assets.ts';
 import type { Options } from './config.ts';
+import { relativeLink } from './paths.ts';
 import { IMAGE, resolve } from './url.ts';
 
 const TRACKER_HOST =
@@ -73,19 +74,21 @@ function clean($: CheerioAPI, base: string, options: Options, rendered: boolean)
   $('[integrity], [crossorigin], [nonce]').removeAttr('integrity').removeAttr('crossorigin').removeAttr('nonce');
 }
 
+export interface Links {
+  /** The local file, with any fragment, for a link inside the clone; "#" if that page was not saved; null if it leads elsewhere. */
+  page(url: URL): string | null;
+  /** Whether a link leads to a file of the site, such as a PDF, that should be saved. */
+  isFile(url: URL): boolean;
+}
+
 export interface TemplateInput {
   html: string;
   url: string;
   rendered: boolean;
 }
 
-/** Produces the final HTML of one template: cleaned, with local assets and links. */
-export async function buildTemplate(
-  page: TemplateInput,
-  options: Options,
-  assets: AssetStore,
-  linkFor: (url: URL) => string | null,
-): Promise<string> {
+/** Produces the final HTML of one file, which will sit in `dir`: cleaned, with local assets and links. */
+export async function buildTemplate(page: TemplateInput, options: Options, assets: AssetStore, links: Links, dir = ''): Promise<string> {
   const $ = load(page.html);
   const base = resolve($('base[href]').attr('href'), page.url)?.href ?? page.url;
   $('base').remove();
@@ -95,7 +98,7 @@ export async function buildTemplate(
   const localizeAttr = (selector: string, attr: string) =>
     $(selector).each((_, el) => {
       const value = $(el).attr(attr);
-      if (value?.trim()) jobs.push(assets.localize(value, base).then((v) => $(el).attr(attr, v)));
+      if (value?.trim()) jobs.push(assets.localize(value, base, dir).then((v) => $(el).attr(attr, v)));
     });
 
   localizeAttr('link[href]', 'href');
@@ -110,18 +113,34 @@ export async function buildTemplate(
   }
   for (const attr of ['srcset', 'imagesrcset', 'data-srcset', 'data-lazy-srcset']) {
     $(`[${attr}]`).each((_, el) => {
-      jobs.push(rewriteSrcset($(el).attr(attr)!, (u) => assets.localize(u, base)).then((v) => $(el).attr(attr, v)));
+      jobs.push(rewriteSrcset($(el).attr(attr)!, (u) => assets.localize(u, base, dir)).then((v) => $(el).attr(attr, v)));
     });
   }
   $('style').each((_, el) => {
-    jobs.push(assets.css($(el).text(), base).then((v) => $(el).text(v)));
+    jobs.push(assets.css($(el).text(), base, dir).then((v) => $(el).text(v)));
   });
   $('[style*="url("]').each((_, el) => {
-    jobs.push(assets.css($(el).attr('style')!, base).then((v) => $(el).attr('style', v)));
+    jobs.push(assets.css($(el).attr('style')!, base, dir).then((v) => $(el).attr('style', v)));
   });
-  $('iframe[src]').each((_, el) => {
+  const pageLink = (url: URL) => {
+    const local = links.page(url);
+    if (local === null || local === '#') return local;
+    const [file, ...fragment] = local.split('#');
+    return [relativeLink(dir, file!), ...fragment].join('#');
+  };
+  $('iframe[src], frame[src]').each((_, el) => {
     const url = resolve($(el).attr('src'), base);
-    if (url) $(el).attr('src', url.href);
+    if (!url) return;
+    const local = pageLink(url);
+    $(el).attr('src', local && local !== '#' ? local : url.href);
+  });
+  $('meta[http-equiv="refresh" i]').each((_, el) => {
+    const [, wait, target] = /^\s*([\d.]+)\s*[;,]\s*url\s*=\s*['"]?([^'"]+)/i.exec($(el).attr('content') ?? '') ?? [];
+    const url = resolve(target, base);
+    if (!url) return;
+    const local = pageLink(url);
+    if (local === '#') $(el).remove();
+    else $(el).attr('content', `${wait}; url=${local ?? url.href}`);
   });
 
   $('a[href], area[href]').each((_, el) => {
@@ -129,12 +148,12 @@ export async function buildTemplate(
     if (href.trim().startsWith('#')) return;
     const url = resolve(href, base);
     if (!url) return; // mailto:, tel:, javascript:
-    const local = linkFor(url);
+    const local = pageLink(url);
     if (local !== null) {
       if (local === '#') $(el).attr('data-mimic-href', url.href);
       $(el).attr('href', local);
-    } else if (IMAGE.test(url.pathname) && $(el).find('img').length) {
-      jobs.push(assets.localize(url.href, base).then((v) => $(el).attr('href', v))); // lightbox
+    } else if (links.isFile(url) || (IMAGE.test(url.pathname) && $(el).find('img').length)) {
+      jobs.push(assets.localize(url.href, base, dir).then((v) => $(el).attr('href', v))); // a download or a lightbox
     } else {
       $(el).attr('href', url.href);
     }

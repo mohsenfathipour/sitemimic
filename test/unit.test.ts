@@ -5,7 +5,7 @@ import { validate } from '../src/config.ts';
 import { needsJavaScript } from '../src/fetcher.ts';
 import { fingerprint, groupLayouts, nameLayouts, similarity } from '../src/layout.ts';
 import { rewriteSrcset } from '../src/template.ts';
-import { checkPattern, inScope, pageFilter, pageKey, sectionOf, startUrls } from '../src/url.ts';
+import { checkPattern, inScope, pageFilter, pageKey, sectionOf, siteDir, startUrls } from '../src/url.ts';
 
 test('start URLs default to https, then http, and reject other schemes', () => {
   assert.deepEqual(startUrls('example.com'), ['https://example.com/', 'http://example.com/']);
@@ -81,7 +81,9 @@ test('list length does not change a layout', () => {
 
 test('config rejects unknown keys and out-of-range values', () => {
   assert.throws(() => validate({ nope: 1 }), /Unknown/);
-  assert.throws(() => validate({ maxPages: 0 }), /maxPages/);
+  assert.throws(() => validate({ maxPages: -1 }), /maxPages/);
+  assert.deepEqual(validate({ maxPages: 0 }), { maxPages: 0 }, '0 means no limit');
+  assert.throws(() => validate({ save: 'all' }), /save/);
   assert.throws(() => validate({ maxPages: '5' }), /maxPages/);
   assert.deepEqual(validate({ maxPages: 5 }), { maxPages: 5 });
 });
@@ -113,6 +115,16 @@ test('include and exclude patterns decide which pages are visited', () => {
   assert.equal(check('https://a.com/blog/tag/x'), false, 'exclude wins');
   assert.equal(check('https://a.com/blog/x?print=1'), false);
   assert.equal(pageFilter({ include: [], exclude: ['/a.b'] })(new URL('https://a.com/axb')), true, 'dots are literal');
+});
+
+test('project names make safe folder names', () => {
+  const site = new URL('https://www.example.com:8080/');
+  assert.equal(siteDir(site), 'example.com_8080');
+  assert.equal(siteDir(site, 'Client Redesign (v2)'), 'client-redesign-v2');
+  assert.equal(siteDir(site, 'پروژه من'), 'پروژه-من');
+  assert.equal(siteDir(site, '../../etc/passwd'), 'etc-passwd');
+  assert.equal(siteDir(site, '.hidden'), 'hidden');
+  for (const name of ['../', '...', '!!', 'a\nb', 'x'.repeat(81)]) assert.throws(() => validate({ name }), /project name/, name);
 });
 
 test('patterns that could never match are refused', () => {

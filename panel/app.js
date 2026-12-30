@@ -12,31 +12,54 @@ const el = (tag, props = {}, ...children) => {
   return node;
 };
 
-// The same list builds the Settings page and the Advanced part of New clone.
+// Each group is a tab on the Settings page and in the Advanced part of New clone.
 const SETTINGS = [
   [
-    'Scope',
+    'General',
+    [
+      [
+        'save',
+        'What to save',
+        {
+          cards: {
+            templates: ['Templates', 'One clean file per layout. Best for reusing the design.'],
+            pages: ['Every page', 'A full copy at the original paths. Can be stopped and resumed.'],
+          },
+        },
+        '',
+      ],
+      ['maxPages', 'Page limit', 'limit', 'With no limit, every page in the site or folder is visited.'],
+      [
+        'render',
+        'Page loading',
+        { auto: 'Automatic', browser: 'Always use a browser', http: 'Never use a browser' },
+        'Automatic uses a browser only when a page needs it.',
+      ],
+    ],
+  ],
+  [
+    'Pages',
     [
       ['include', 'Visit only these pages', 'list', 'One pattern per line, such as /blog/*. Leave empty to visit all.'],
       ['exclude', 'Never visit these pages', 'list', 'One pattern per line, such as /forum/*. These always win over the pages to visit.'],
       ['alsoVisit', 'Extra pages to visit', 'list', 'One address per line. They can be outside the starting folder.'],
-      ['maxDepth', 'Link depth', 'number', 'Clicks away from the home page.'],
+      ['maxDepth', 'Link depth', 'number', 'Clicks away from the home page. Used only with a page limit.'],
       ['wholeSite', 'Leave the starting folder', 'checkbox', 'Off: example.com/docs/ visits only pages inside /docs/.'],
       ['subdomains', 'Include subdomains', 'checkbox', 'Visit blog.example.com as part of example.com.'],
+      ['trapGuard', 'Skip endless links', 'checkbox', 'Such as calendars and filter combinations. The run lists what it skipped.'],
       ['respectRobots', 'Respect robots.txt', 'checkbox', 'Turn off only for sites you may copy.'],
     ],
   ],
   [
     'Limits',
     [
-      ['maxPages', 'Page limit', 'number', 'Pages visited to find layouts.'],
       ['maxMinutes', 'Time limit (minutes)', 'number', 'Stops visiting pages, then builds templates. 0 means no limit.'],
       ['maxTotalMb', 'Total size limit (MB)', 'number', 'CSS and scripts are still saved after it. 0 means no limit.'],
       ['maxAssetMb', 'Largest file (MB)', 'number', 'Bigger files stay on the live site.'],
     ],
   ],
   [
-    'Requests',
+    'Connection',
     [
       ['concurrency', 'Parallel requests', 'number', 'Lower is gentler on the site.'],
       ['delay', 'Delay between pages (ms)', 'number', ''],
@@ -51,12 +74,6 @@ const SETTINGS = [
   [
     'Output',
     [
-      [
-        'render',
-        'Page loading',
-        { auto: 'Automatic', browser: 'Always use a browser', http: 'Never use a browser' },
-        'Automatic uses a browser only when a page needs it.',
-      ],
       [
         'scripts',
         'JavaScript',
@@ -76,7 +93,7 @@ const SETTINGS = [
     ],
   ],
 ];
-const BASIC = ['maxPages', 'render']; // always visible on New clone
+const BASIC = ['save', 'maxPages', 'render']; // always visible on New clone
 const PER_RUN = ['alsoVisit']; // belongs to one site, so it is not a default
 const OPTIONAL = ['language', 'proxy']; // may be left empty
 // Sent with one run and never saved, so these are not settings.
@@ -91,9 +108,11 @@ const ACCESS = [
 const DEVICES = { Desktop: 1440, Tablet: 820, Mobile: 390 };
 
 let info; // version, defaults, limits and saved settings
-let state = { jobs: [], sites: [], previewOrigin: '' };
+let state = { jobs: [], sites: [], unfinished: [], previewOrigin: '' };
 let update = () => {}; // refreshes the current view when the state changes
 let device = 'Desktop';
+let draft; // unsaved changes on the Settings page
+const openTab = {}; // the last tab used on each page
 let timer;
 
 async function api(path, method = 'GET', body) {
@@ -141,6 +160,18 @@ function confirmAction(title, text, action) {
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const size = (bytes) => (bytes < 1048576 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
 const when = (iso) => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+const duration = (seconds) => {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}s`;
+  return s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+};
+/** Rows of a label and a value; empty values are left out. */
+const facts = (rows) =>
+  rows
+    .filter(([, value]) => value !== null && value !== undefined)
+    .map(([label, value]) => el('div', {}, el('dt', { textContent: label }), el('dd', { textContent: String(value) })));
+const trapText = (t) => `${t.rule}: ${plural(t.count, 'link')} not followed, such as ${t.example}`;
+const resumeLink = (u) => `#/new/${encodeURIComponent(u.source)}/unfinished/${encodeURIComponent(u.name)}`;
 const siteLink = (name, file) => `#/sites/${encodeURIComponent(name)}${file ? `/${encodeURIComponent(file)}` : ''}`;
 const previewUrl = (site, file) =>
   `${state.previewOrigin}/${encodeURIComponent(site)}/${file.split('/').map(encodeURIComponent).join('/')}`;
@@ -170,6 +201,31 @@ function settingField([key, label, type, hint], value) {
     const input = el('input', { type, id, checked: value, ...described });
     return { key, mark, read: () => input.checked, node: el('div', { className: 'check' }, input, el('div', {}, caption, help)) };
   }
+  if (type.cards) {
+    const cards = Object.entries(type.cards).map(([v, [name, text]]) => {
+      const input = el('input', { type: 'radio', name: id, value: v, checked: v === value });
+      return {
+        input,
+        node: el(
+          'label',
+          { className: 'card' },
+          input,
+          el('span', {}, el('strong', { textContent: name }), el('span', { className: 'muted', textContent: text })),
+        ),
+      };
+    });
+    return {
+      key,
+      mark,
+      read: () => cards.find((c) => c.input.checked).input.value,
+      node: el(
+        'fieldset',
+        { className: 'field wide' },
+        el('legend', { className: 'caption' }, label, tag),
+        el('div', { className: 'cards' }, ...cards.map((c) => c.node)),
+      ),
+    };
+  }
   if (type.set) {
     const boxes = Object.entries(type.set).map(([v, text]) => {
       const input = el('input', { type: 'checkbox', value: v, checked: value.includes(v) });
@@ -181,6 +237,36 @@ function settingField([key, label, type, hint], value) {
       mark,
       read: () => boxes.filter((b) => b.input.checked).map((b) => b.input.value),
       node: el('fieldset', { className: 'field', ...described }, legend, ...boxes.map((b) => b.node), help),
+    };
+  }
+  if (type === 'limit') {
+    const [, max] = info.ranges[key];
+    const number = el('input', {
+      type: 'number',
+      id,
+      min: 1,
+      max,
+      step: 1,
+      required: true,
+      value: value || 100,
+      ...described,
+    });
+    const none = el('input', { type: 'checkbox', checked: value === 0 });
+    let last = number.value;
+    const sync = () => {
+      number.disabled = none.checked;
+      if (none.checked) {
+        last = number.value || last;
+        number.value = '';
+      } else number.value ||= last;
+    };
+    none.oninput = sync; // before the form compares values
+    sync();
+    return {
+      key,
+      mark,
+      read: () => (none.checked ? 0 : number.valueAsNumber),
+      node: el('div', { className: 'field' }, caption, number, el('label', { className: 'check' }, none, 'No limit'), help),
     };
   }
   let input;
@@ -211,6 +297,82 @@ function settingField([key, label, type, hint], value) {
   input.value = type === 'list' ? value.join('\n') : value;
   return { key, mark, read, node: el('div', { className: 'field' }, caption, input, help) };
 }
+/** Text fields first, then the switches, so that rows line up. */
+function fieldGrid(fields) {
+  const isSwitch = (f) => f.node.classList.contains('check');
+  const inputs = fields.filter((f) => !isSwitch(f));
+  const switches = fields.filter(isSwitch);
+  return el(
+    'div',
+    { className: 'group' },
+    inputs.length > 0 && el('div', { className: 'fields' }, ...inputs.map((f) => f.node)),
+    switches.length > 0 && el('div', { className: 'fields switches' }, ...switches.map((f) => f.node)),
+  );
+}
+
+/** Tabs for `[title, node]` pairs. `page` names where they are, so the open tab is remembered. */
+function tabs(page, label, items) {
+  const parts = items.map(([title, node]) => {
+    const id = `${page}-${title.toLowerCase()}`;
+    const badge = el('span', { className: 'count', hidden: true });
+    const tab = el(
+      'button',
+      { type: 'button', role: 'tab', id: `tab-${id}`, 'aria-controls': `panel-${id}`, onclick: () => open(title) },
+      title,
+      badge,
+    );
+    const body = el('div', { role: 'tabpanel', id: `panel-${id}`, 'aria-labelledby': `tab-${id}` }, node);
+    return { title, tab, body, badge };
+  });
+  const open = (title) => {
+    openTab[page] = title;
+    for (const p of parts) {
+      const isOpen = p.title === title;
+      p.tab.setAttribute('aria-selected', String(isOpen));
+      p.tab.tabIndex = isOpen ? 0 : -1;
+      p.body.hidden = !isOpen;
+    }
+  };
+  const bar = el('div', { className: 'tabs', role: 'tablist', 'aria-label': label }, ...parts.map((p) => p.tab));
+  bar.onkeydown = (event) => {
+    const at = parts.findIndex((p) => p.tab === document.activeElement);
+    const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: parts.length - 1 }[event.key];
+    if (to === undefined || at < 0) return;
+    event.preventDefault();
+    const next = parts.at(to % parts.length);
+    open(next.title);
+    next.tab.focus();
+  };
+  const node = el('div', { className: 'tabbed' }, bar, ...parts.map((p) => p.body));
+  // The browser cannot point at a mistake in a closed tab. Only the first one counts.
+  let shown = false;
+  node.addEventListener(
+    'invalid',
+    (event) => {
+      if (shown) return;
+      shown = true;
+      setTimeout(() => {
+        shown = false;
+      });
+      open(parts.find((p) => p.body.contains(event.target)).title);
+    },
+    true,
+  );
+  open(parts.some((p) => p.title === openTab[page]) ? openTab[page] : parts[0].title);
+  return {
+    node,
+    open,
+    /** Shows how many settings in a tab differ from the saved ones. */
+    count(title, n) {
+      const part = parts.find((p) => p.title === title);
+      if (!part) return;
+      part.badge.hidden = !n;
+      part.badge.textContent = n;
+      part.badge.title = `${n} changed`;
+    },
+  };
+}
+const groupOf = (key) => SETTINGS.find(([, fields]) => fields.some((f) => f[0] === key))[0];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const setting = (key) => SETTINGS.flatMap(([, fields]) => fields).find((f) => f[0] === key);
 const read = (fields) => Object.fromEntries(fields.map((f) => [f.key, f.read()]));
@@ -218,11 +380,46 @@ const read = (fields) => Object.fromEntries(fields.map((f) => [f.key, f.read()])
 const views = {
   sites() {
     const list = el('div');
+    const stopped = el('div', { className: 'stack' });
     let last;
     update = () => {
-      const key = JSON.stringify(state.sites);
+      const key = JSON.stringify([state.sites, state.unfinished]);
       if (key === last) return;
       last = key;
+      stopped.hidden = !state.unfinished.length;
+      stopped.replaceChildren(
+        ...state.unfinished.map((u) =>
+          el(
+            'article',
+            { className: 'panel head' },
+            el(
+              'div',
+              {},
+              el('h2', { textContent: `Stopped: ${u.options.name || u.name}` }),
+              el('p', {
+                className: 'muted',
+                textContent: `${plural(u.pages, 'page')} saved${u.left ? `, ${u.left} found and not visited` : ''}`,
+              }),
+            ),
+            el(
+              'div',
+              { className: 'actions' },
+              el('a', { className: 'button primary', href: resumeLink(u), textContent: 'Resume' }),
+              el('button', {
+                className: 'button',
+                type: 'button',
+                textContent: 'Discard',
+                onclick: guard(async () => {
+                  const text = `This deletes the ${plural(u.pages, 'page')} it saved. Finished clones are not affected.`;
+                  if (!(await confirmAction(`Discard the stopped run of ${u.options.name || u.name}?`, text, 'Discard'))) return;
+                  await api(`unfinished/${encodeURIComponent(u.name)}`, 'DELETE');
+                  await refresh();
+                }),
+              }),
+            ),
+          ),
+        ),
+      );
       list.className = state.sites.length ? 'sites' : 'panel empty';
       list.replaceChildren(
         ...(state.sites.length
@@ -234,10 +431,11 @@ const views = {
                 el(
                   'div',
                   {},
-                  el('h3', { textContent: s.name }),
+                  el('h3', { textContent: s.title }),
+                  s.title !== s.name && el('p', { className: 'muted', textContent: new URL(s.source).host }),
                   el('p', {
                     className: 'muted',
-                    textContent: `${plural(s.templates, 'template')} from ${plural(s.stats.pages, 'page')}, ${size(s.stats.bytes)}`,
+                    textContent: `${s.save === 'pages' ? '' : `${plural(s.templates, 'template')} from `}${plural(s.stats.pages, 'page')}, ${size(s.stats.bytes)}`,
                   }),
                   el('p', { className: 'muted', textContent: when(s.createdAt) }),
                 ),
@@ -250,7 +448,7 @@ const views = {
             ]),
       );
     };
-    return ['Sites', heading('Sites', info.out), list];
+    return ['Sites', heading('Sites', info.out), stopped, list];
   },
 
   /** `from` and `id` name an earlier clone or run whose settings are reused. */
@@ -258,6 +456,7 @@ const views = {
     let earlier;
     if (from === 'site') earlier = (await api(`sites/${encodeURIComponent(id)}`)).manifest;
     if (from === 'run') earlier = state.jobs.find((j) => j.id === id);
+    if (from === 'unfinished') earlier = state.unfinished.find((u) => u.name === id);
     const reused = earlier?.options;
     const missing = earlier?.access ?? [];
     // An older clone may lack newer settings; those had the built-in behavior.
@@ -273,95 +472,146 @@ const views = {
       autocapitalize: 'off',
       spellcheck: false,
     });
+    const project = el('input', {
+      id: 'name',
+      className: 'address',
+      value: reused?.name ?? '',
+      maxLength: 80,
+      autocomplete: 'off',
+      'aria-describedby': 'name-hint',
+    });
+    const projectHint = el('span', { className: 'muted', id: 'name-hint' });
     const force = el('input', { type: 'checkbox', id: 'force', checked: Boolean(url) });
+    const forceText = el('span', { className: 'muted' });
+    const forceRow = el(
+      'div',
+      { className: 'check' },
+      force,
+      el('div', {}, el('label', { htmlFor: 'force', textContent: 'Replace the earlier clone' }), forceText),
+    );
+    const resume = el('input', { type: 'checkbox', id: 'resume', checked: true });
+    const resumeText = el('span', { className: 'muted' });
+    const resumeRow = el(
+      'div',
+      { className: 'check' },
+      resume,
+      el('div', {}, el('label', { htmlFor: 'resume', textContent: 'Continue the stopped run' }), resumeText),
+    );
+    /** The folder name this project gets, worked out as the server does. */
+    const folder = () => {
+      const name = project.value.trim();
+      if (!name) return host();
+      return [
+        ...name
+          .normalize('NFC')
+          .toLowerCase()
+          .replace(/[^\p{L}\p{M}\p{N}._-]+/gu, '-'),
+      ]
+        .slice(0, 60)
+        .join('')
+        .replace(/^[-.]+|[-.]+$/g, '');
+    };
+    const host = () =>
+      address.value
+        .trim()
+        .toLowerCase()
+        .replace(/^[a-z]+:\/\//, '')
+        .replace(/[/?#].*$/, '')
+        .replace(/^www\./, '')
+        .replace(/[^a-z\d.-]/g, '_');
+    /** The stopped run of that site, if it can be continued with these settings. */
+    const stoppedRun = () => read(fields).save === 'pages' && state.unfinished.find((u) => u.name === folder());
     const error = el('p', { className: 'bad', role: 'alert' });
     const button = el('button', { className: 'button primary', textContent: 'Start clone' });
     const basic = el('div', { className: 'fields' });
     const count = el('span', { className: 'muted' });
-    const groups = el('div', { className: 'groups' });
-    const reset = el('button', { className: 'button', type: 'button', textContent: 'Use my saved settings' });
+    const groups = el('div');
+    const reset = el('button', { className: 'button', type: 'button', textContent: 'Undo changes' });
     const access = ACCESS.map((field) => settingField(field, field[2] === 'list' ? [] : ''));
     const advanced = el(
       'details',
       { className: 'advanced', open: missing.length > 0 },
       el('summary', {}, 'Advanced ', count),
-      el('p', { className: 'muted', textContent: 'Changes here apply to this run only.' }),
+      el('div', { className: 'head' }, el('p', { className: 'muted', textContent: 'Changes here apply to this run only.' }), reset),
       groups,
-      el(
-        'section',
-        { className: 'access' },
-        el('h2', { textContent: 'Access' }),
-        el('p', { className: 'muted', textContent: 'For private and staging sites. Never saved, and sent only to the site itself.' }),
-        missing.length > 0 &&
-          el('p', { textContent: `Last time this used: ${missing.join(', ')}. The details were not saved, so enter them again.` }),
-        el('div', { className: 'fields' }, ...access.map((f) => f.node)),
-      ),
-      el('div', { className: 'actions' }, reset),
     );
+    const accessTab = el(
+      'div',
+      { className: 'group' },
+      el('p', { className: 'muted', textContent: 'For private and staging sites. Never saved, and sent only to the site itself.' }),
+      missing.length > 0 &&
+        el('p', { textContent: `Last time this used: ${missing.join(', ')}. The details were not saved, so enter them again.` }),
+      el('div', { className: 'fields' }, ...access.map((f) => f.node)),
+    );
+    let sections;
     let fields;
     const changed = () => {
-      let hidden = 0;
+      const counts = {};
       let any = false;
       for (const f of fields) {
         const differs = !same(f.read(), info.config[f.key]);
         f.mark(differs);
         any ||= differs;
-        if (differs && !BASIC.includes(f.key)) hidden++;
+        if (differs) counts[groupOf(f.key)] = (counts[groupOf(f.key)] ?? 0) + 1;
       }
+      counts.Access = access.filter((f) => f.read().length).length;
+      for (const [title] of [...SETTINGS, ['Access']]) sections.count(title, counts[title] ?? 0);
+      const hidden = Object.entries(counts).reduce((sum, [title, n]) => sum + (title === 'General' ? 0 : n), 0);
       count.textContent = hidden ? `(${hidden} changed)` : '';
       reset.disabled = !any;
+
+      project.placeholder = host() || 'My project';
+      projectHint.textContent = folder() ? `Saved in ${info.out}/${folder()}` : 'Optional. Names the folder too.';
+      const run = stoppedRun();
+      const clone = state.sites.find((site) => site.name === folder());
+      resumeRow.hidden = !run;
+      if (run) resumeText.textContent = `${plural(run.pages, 'page')} already saved will not be downloaded again.`;
+      forceRow.hidden = !clone && !run && !url;
+      forceText.textContent = clone
+        ? `You cloned ${clone.title} on ${when(clone.createdAt)}. Any edits you made to it are lost.`
+        : run
+          ? 'Needed to start over, which deletes the saved pages.'
+          : 'If there is one, any edits you made to it are lost.';
+      button.textContent = run && resume.checked ? 'Resume run' : 'Start clone';
     };
     const build = (values) => {
       fields = [];
       const make = (key) => {
         const field = settingField(setting(key), values[key]);
         fields.push(field);
-        return field.node;
+        return field;
       };
-      basic.replaceChildren(...BASIC.map(make));
-      groups.replaceChildren(
-        ...SETTINGS.map(([title, group]) =>
-          el(
-            'section',
-            {},
-            el('h2', { textContent: title }),
-            el(
-              'div',
-              { className: 'fields' },
-              ...group
-                .map(([key]) => key)
-                .filter((key) => !BASIC.includes(key))
-                .map(make),
-            ),
-          ),
-        ),
-      );
+      basic.replaceChildren(...BASIC.map((key) => make(key).node));
+      sections = tabs('new', 'Advanced settings', [
+        ...SETTINGS.map(([title, group]) => [title, group.map(([key]) => key).filter((key) => !BASIC.includes(key))])
+          .filter(([, keys]) => keys.length)
+          .map(([title, keys]) => [title, fieldGrid(keys.map(make))]),
+        ['Access', accessTab],
+      ]);
+      groups.replaceChildren(sections.node);
       changed();
     };
     reset.onclick = () => build(info.config);
     build(start);
+    if (missing.length) sections.open('Access');
     const form = el(
       'form',
       { className: 'panel form' },
-      el('div', { className: 'field' }, el('label', { htmlFor: 'url', textContent: 'Site address' }), address),
-      basic,
-      advanced,
       el(
         'div',
-        { className: 'check' },
-        force,
-        el(
-          'div',
-          {},
-          el('label', { htmlFor: 'force', textContent: 'Replace an earlier clone of this site' }),
-          el('span', { className: 'muted', textContent: 'Any edits you made to it are lost.' }),
-        ),
+        { className: 'start' },
+        el('div', { className: 'field' }, el('label', { htmlFor: 'url', textContent: 'Site address' }), address),
+        el('div', { className: 'field' }, el('label', { htmlFor: 'name', textContent: 'Project name' }), project, projectHint),
       ),
+      basic,
+      resumeRow,
+      forceRow,
+      advanced,
       error,
       el('div', { className: 'actions' }, button),
     );
     form.oninput = changed;
-    // The browser cannot point at a mistake inside a closed section.
+    // The browser cannot point at a mistake while Advanced is closed.
     advanced.addEventListener(
       'invalid',
       () => {
@@ -374,7 +624,13 @@ const views = {
       error.textContent = '';
       button.disabled = true;
       try {
-        await api('jobs', 'POST', { url: address.value, force: force.checked, options: read(fields), access: read(access) });
+        await api('jobs', 'POST', {
+          url: address.value,
+          force: !forceRow.hidden && force.checked,
+          options: { ...read(fields), name: project.value.trim() },
+          access: read(access),
+          resume: Boolean(stoppedRun()) && resume.checked,
+        });
         await refresh();
         location.hash = '#/runs';
       } catch (e) {
@@ -383,9 +639,11 @@ const views = {
       }
     };
     queueMicrotask(() => address.focus());
-    const source = { site: `Using the settings from the last clone of ${id}.`, run: 'Using the settings from that run.' }[
-      reused ? from : ''
-    ];
+    const source = {
+      site: `Using the settings from the last clone of ${reused?.name || id}.`,
+      run: 'Using the settings from that run.',
+      unfinished: 'Continues with the settings of the stopped run. Raise the limit if one ended it.',
+    }[reused ? from : ''];
     return [
       'New clone',
       heading('New clone', `${source ?? 'Starts from your saved settings.'} Copy only sites you own or have permission to use.`),
@@ -401,6 +659,9 @@ const views = {
       const n = {
         status: el('span'),
         detail: el('p', { className: 'muted' }),
+        notice: el('p', { className: 'notice' }),
+        main: el('dl', { className: 'facts main' }),
+        facts: el('dl', { className: 'facts' }),
         bar: el('progress', { 'aria-label': `Progress for ${job.url}` }),
         log: el('pre', { className: 'log', tabIndex: 0 }),
         actions: el('div', { className: 'actions' }),
@@ -409,8 +670,23 @@ const views = {
       n.root = el(
         'article',
         { className: 'panel' },
-        el('div', { className: 'head' }, el('div', {}, el('h2', { textContent: job.url }), n.status, n.detail), n.actions),
+        el(
+          'div',
+          { className: 'head' },
+          el(
+            'div',
+            {},
+            el('h2', { textContent: job.options.name || job.url }),
+            job.options.name && el('p', { className: 'muted', textContent: job.url }),
+            n.status,
+            n.detail,
+          ),
+          n.actions,
+        ),
         n.bar,
+        n.notice,
+        n.main,
+        n.facts,
         el('details', { open: job.status === 'running' }, el('summary', { textContent: 'Activity' }), n.log),
       );
       return n;
@@ -419,25 +695,58 @@ const views = {
       const p = job.progress;
       n.status.className = `status ${job.status}`;
       n.status.textContent = labels[job.status];
-      const seconds = Math.round((Date.parse(job.finishedAt) - Date.parse(job.startedAt)) / 1000);
+      const running = job.status === 'running';
+      const seconds = ((running ? Date.now() : Date.parse(job.finishedAt)) - Date.parse(job.startedAt)) / 1000;
+      const stoppedRun = running ? undefined : state.unfinished.find((u) => u.name === job.name);
+      const visiting = p.phase === 'crawling';
+      const step = { crawling: 1, building: 2, capturing: 3, done: 3 }[p.phase];
+      n.notice.hidden = !job.notice && !job.traps?.length;
+      n.notice.textContent = [job.notice, ...(job.traps ?? []).map(trapText)].filter(Boolean).join('\n');
+      n.main.replaceChildren(
+        ...facts([
+          ['Time spent', duration(seconds)],
+          ['Time left, this step', running ? (p.secondsLeft === null ? 'Estimating' : `About ${duration(p.secondsLeft)}`) : null],
+          ['Pages visited', p.pages],
+          ['Pages left', running && visiting ? p.total - p.done : null],
+        ]),
+      );
+      n.facts.replaceChildren(
+        ...facts([
+          ['Step', running ? `${step} of ${job.options.thumbnails ? 3 : 2}` : null],
+          ['Pages found', p.found],
+          [
+            job.options.save === 'pages' ? 'Pages built' : 'Templates built',
+            running && p.phase === 'building' ? `${p.done} of ${p.total}` : null,
+          ],
+          ['Speed', running && p.perMinute ? `${p.perMinute} per minute` : null],
+          ['Files saved', visiting ? null : p.assets],
+          ['Size', size(p.bytes)],
+          ['Pages failed', p.failed],
+          ['Copies skipped', p.duplicates],
+        ]),
+      );
       n.detail.textContent =
         job.status === 'running'
           ? {
               crawling: `Visiting pages, ${p.done} of ${p.total}`,
-              building: `Building templates, ${p.done} of ${p.total}, ${plural(p.assets, 'asset')} saved`,
+              building: `Building ${job.options.save === 'pages' ? 'pages' : 'templates'}, ${p.done} of ${p.total}`,
               capturing: `Taking screenshots, ${p.done} of ${p.total}`,
               done: 'Finishing',
             }[p.phase]
           : job.status === 'done'
-            ? `${plural(p.pages, 'page')} and ${plural(p.assets, 'asset')} in ${plural(seconds, 'second')}`
+            ? when(job.finishedAt)
             : job.status === 'failed'
               ? job.error
-              : 'Nothing was saved.';
+              : stoppedRun
+                ? `${plural(stoppedRun.pages, 'page')} kept. You can resume this run.`
+                : 'Nothing was saved.';
       n.bar.hidden = job.status !== 'running';
       n.bar.max = p.total || 1;
       n.bar.value = p.done;
-      if (n.last !== job.status) {
-        n.last = job.status;
+      const actions = `${job.status} ${stoppedRun ? resumeLink(stoppedRun) : ''}`;
+      if (n.last !== actions) {
+        n.last = actions;
+        const resume = stoppedRun && el('a', { className: 'button primary', href: resumeLink(stoppedRun), textContent: 'Resume' });
         n.actions.replaceChildren(
           ...{
             running: [
@@ -451,14 +760,23 @@ const views = {
                 }),
               }),
             ],
-            done: [el('a', { className: 'button', href: siteLink(job.site ?? ''), textContent: 'View templates' })],
+            done: [
+              resume,
+              el('a', {
+                className: 'button',
+                href: siteLink(job.site ?? ''),
+                textContent: job.options.save === 'pages' ? 'View pages' : 'View templates',
+              }),
+            ],
             failed: [
+              resume,
               el('a', { className: 'button', href: `#/new/${encodeURIComponent(job.url)}/run/${job.id}`, textContent: 'Try again' }),
             ],
             cancelled: [
+              resume,
               el('a', { className: 'button', href: `#/new/${encodeURIComponent(job.url)}/run/${job.id}`, textContent: 'Try again' }),
             ],
-          }[job.status],
+          }[job.status].filter(Boolean),
         );
       }
       const text = job.logs.map((l) => (l.level === 'warn' ? '! ' : '  ') + l.message).join('\n') || '  Connecting';
@@ -494,39 +812,44 @@ const views = {
 
   settings() {
     let fields;
-    const form = el('form', { className: 'stack' });
-    const save = el('button', { className: 'button primary', textContent: 'Save settings', disabled: true });
+    let sections;
+    const form = el('form', { className: 'panel form' });
+    const status = el('p', { className: 'muted', role: 'status' });
+    const save = el('button', { className: 'button primary', textContent: 'Save settings' });
+    const undo = el('button', { className: 'button', type: 'button', textContent: 'Undo changes', onclick: () => build(info.config) });
+    const restore = el('button', {
+      className: 'button quiet',
+      type: 'button',
+      textContent: 'Restore defaults',
+      onclick: () => build(info.defaults),
+    });
+    const changed = () => {
+      const counts = {};
+      for (const f of fields) {
+        const differs = !same(f.read(), info.config[f.key]);
+        f.mark(differs);
+        if (differs) counts[groupOf(f.key)] = (counts[groupOf(f.key)] ?? 0) + 1;
+      }
+      for (const [title] of SETTINGS) sections.count(title, counts[title] ?? 0);
+      const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
+      status.textContent = total ? plural(total, 'unsaved change') : 'All changes saved';
+      save.disabled = undo.disabled = !total;
+      // Kept while looking at another page.
+      draft = total ? read(fields) : undefined;
+    };
     const build = (values) => {
       fields = [];
+      const groups = SETTINGS.map(([title, group]) => {
+        const made = group.filter(([key]) => !PER_RUN.includes(key)).map((f) => settingField(f, values[f[0]]));
+        fields.push(...made);
+        return [title, fieldGrid(made)];
+      });
+      sections = tabs('settings', 'Settings', groups);
       form.replaceChildren(
-        ...SETTINGS.map(([title, group]) => {
-          const made = group.filter(([key]) => !PER_RUN.includes(key)).map((f) => settingField(f, values[f[0]]));
-          fields.push(...made);
-          return el(
-            'section',
-            { className: 'panel' },
-            el('h2', { textContent: title }),
-            el('div', { className: 'fields' }, ...made.map((f) => f.node)),
-          );
-        }),
-        el(
-          'div',
-          { className: 'savebar actions' },
-          save,
-          el('button', {
-            className: 'button',
-            type: 'button',
-            textContent: 'Restore defaults',
-            onclick: () => {
-              build(info.defaults);
-              changed();
-            },
-          }),
-        ),
+        sections.node,
+        el('div', { className: 'savebar' }, status, el('div', { className: 'actions' }, restore, undo, save)),
       );
-    };
-    const changed = () => {
-      save.disabled = !fields.some((f) => !same(f.read(), info.config[f.key]));
+      changed();
     };
     form.oninput = changed;
     form.onsubmit = guard(async () => {
@@ -534,12 +857,15 @@ const views = {
       changed();
       toast('Settings saved. The command line uses them too.');
     });
-    build(info.config);
+    build(draft ? { ...info.config, ...draft } : info.config);
     return ['Settings', heading('Settings', 'Defaults for new clones and the command line, saved in mimic.config.json'), form];
   },
 
   async site(name, file) {
-    const { dir, manifest: m } = await api(`sites/${encodeURIComponent(name)}`);
+    const { dir, manifest: m, notice } = await api(`sites/${encodeURIComponent(name)}`);
+    const title = m.options.name || name;
+    const everyPage = m.options.save === 'pages';
+    const stoppedRun = state.unfinished.find((u) => u.name === name);
     const current = m.templates.find((t) => t.file === file) ?? m.templates[0];
     const frame = el('iframe', { title: `Preview of ${current.file}`, src: previewUrl(name, current.file) });
     // Safe with allow-same-origin: the preview runs on a different port, so it cannot reach this page.
@@ -573,10 +899,37 @@ const views = {
       ),
     );
     const failed = [...m.failedPages, ...m.failedAssets];
+    const nav = el('nav', { className: everyPage ? 'templates list' : 'templates', 'aria-label': everyPage ? 'Pages' : 'Templates' });
+    const search = el('input', { type: 'search', placeholder: 'Find a page', 'aria-label': 'Find a page' });
+    const MOST = 100; // a clone can have thousands of pages
+    const show = () => {
+      const words = search.value.trim().toLowerCase();
+      const found = m.templates.filter((t) => !words || `${t.file} ${t.title}`.toLowerCase().includes(words));
+      nav.replaceChildren(
+        ...found
+          .slice(0, everyPage ? MOST : undefined)
+          .map((t) =>
+            el(
+              'a',
+              { className: 'template', href: siteLink(name, t.file), 'aria-current': t === current ? 'true' : undefined },
+              !everyPage && thumb(name, t.thumbnail, m.createdAt),
+              el('strong', { textContent: everyPage ? t.title || t.file : t.file }),
+              el('span', { className: 'muted', textContent: everyPage ? t.file : `Covers ${plural(t.pages.length, 'page')}` }),
+            ),
+          ),
+        ...(everyPage && found.length > MOST
+          ? [el('p', { className: 'muted', textContent: `${found.length - MOST} more. Search to find them.` })]
+          : found.length
+            ? []
+            : [el('p', { className: 'muted', textContent: 'No page matches.' })]),
+      );
+    };
+    search.oninput = show;
+    show();
     const remove = guard(async () => {
       if (
         !(await confirmAction(
-          `Delete ${name}?`,
+          `Delete ${title}?`,
           `This deletes the folder ${dir}, including any edits you made. It cannot be undone.`,
           'Delete site',
         ))
@@ -585,7 +938,7 @@ const views = {
       await api(`sites/${encodeURIComponent(name)}`, 'DELETE');
       await refresh();
       location.hash = '#/sites';
-      toast(`${name} was deleted.`);
+      toast(`${title} was deleted.`);
     });
     const list = (title, items) =>
       el(
@@ -595,9 +948,9 @@ const views = {
         el('ul', { className: 'urls' }, ...items.map((text) => el('li', { textContent: text }))),
       );
     return [
-      name,
+      title,
       heading(
-        name,
+        title,
         dir,
         el('a', { className: 'button primary', href: `/api/sites/${encodeURIComponent(name)}/zip`, textContent: 'Download ZIP' }),
         el('a', {
@@ -609,24 +962,20 @@ const views = {
       ),
       el('p', {
         className: 'muted',
-        textContent: `${plural(m.templates.length, 'template')} from ${plural(m.stats.pages, 'page')}, ${plural(m.stats.assets, 'asset')}, ${size(m.stats.bytes)}.${m.stats.skipped ? ` ${plural(m.stats.skipped, 'file')} left on the live site by your settings.` : ''} Cloned ${when(m.createdAt)}.`,
+        textContent: `${everyPage ? '' : `${plural(m.templates.length, 'template')} from `}${plural(m.stats.pages, 'page')}, ${plural(m.stats.assets, 'asset')}, ${size(m.stats.bytes)}.${m.stats.skipped ? ` ${plural(m.stats.skipped, 'file')} left on the live site by your settings.` : ''} Cloned ${when(m.createdAt)}.`,
       }),
+      (notice || m.traps?.length > 0) &&
+        el(
+          'div',
+          { className: 'notice' },
+          [notice, ...(m.traps ?? []).map(trapText)].filter(Boolean).join('\n'),
+          stoppedRun &&
+            el('div', { className: 'actions' }, el('a', { className: 'button', href: resumeLink(stoppedRun), textContent: 'Resume' })),
+        ),
       el(
         'div',
         { className: 'workspace' },
-        el(
-          'nav',
-          { className: 'templates', 'aria-label': 'Templates' },
-          ...m.templates.map((t) =>
-            el(
-              'a',
-              { className: 'template', href: siteLink(name, t.file), 'aria-current': t === current ? 'true' : undefined },
-              thumb(name, t.thumbnail, m.createdAt),
-              el('strong', { textContent: t.file }),
-              el('span', { className: 'muted', textContent: `Covers ${plural(t.pages.length, 'page')}` }),
-            ),
-          ),
-        ),
+        everyPage ? el('div', { className: 'pages' }, search, nav) : nav,
         el(
           'div',
           {},
@@ -639,7 +988,7 @@ const views = {
           stage,
         ),
       ),
-      list(`Pages covered by ${current.file} (${current.pages.length})`, current.pages),
+      !everyPage && list(`Pages covered by ${current.file} (${current.pages.length})`, current.pages),
       failed.length > 0 &&
         list(
           `Could not be saved (${failed.length})`,
@@ -681,7 +1030,7 @@ async function refresh() {
   clearTimeout(timer);
   for (const job of next.jobs) {
     const before = state.jobs.find((j) => j.id === job.id);
-    if (before?.status === 'running' && job.status === 'done') toast(`${job.site} is ready.`);
+    if (before?.status === 'running' && job.status === 'done') toast(`${job.options.name || job.site} is ready.`);
   }
   state = next;
   const running = state.jobs.filter((j) => j.status === 'running').length;

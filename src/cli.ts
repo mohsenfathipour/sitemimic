@@ -12,6 +12,7 @@ import { askHidden } from './prompt.ts';
 import { Reporter, size, table } from './reporter.ts';
 import { startPanel } from './server.ts';
 import { getSite, listSites, zipSite } from './sites.ts';
+import { getUnfinished, listUnfinished, projectDir } from './store.ts';
 
 const number = (value: string) => {
   const n = Number(value);
@@ -19,11 +20,17 @@ const number = (value: string) => {
   return n;
 };
 
+/** For limits that can be switched off. */
+const limit = (value: string) => (/^(none|0)$/i.test(value) ? 0 : number(value));
+
 /** Lets a flag be repeated. */
 const collect = (value: string, all: string[] = []) => [...all, value];
 
 interface CloneFlags {
   force?: boolean;
+  resume?: boolean;
+  out?: string;
+  name?: string;
   zip?: boolean;
   open?: boolean;
   json?: boolean;
@@ -58,9 +65,15 @@ async function readAccess({ login, cookie, header, proxyLogin }: CloneFlags): Pr
 }
 
 async function clone(url: string, flags: CloneFlags): Promise<void> {
-  const { force, zip, open, json, quiet, verbose, ignoreRobots, keepTrackers, login, cookie, header, proxyLogin, ...rest } = flags;
+  const { force, resume, zip, open, json, quiet, verbose, ignoreRobots, keepTrackers, login, cookie, header, proxyLogin, ...rest } = flags;
+  const config = await loadConfig();
+  const out = rest.out ?? config.out;
+  // A resumed run keeps its own settings, except for the ones given now.
+  const stopped = resume ? await getUnfinished(path.resolve(out), projectDir(url, rest.name ?? '')) : null;
   const options: Options = {
-    ...(await loadConfig()),
+    ...config,
+    ...stopped?.options,
+    out,
     ...validate(rest),
     ...(ignoreRobots ? { respectRobots: false } : {}),
     ...(keepTrackers ? { stripTrackers: false } : {}),
@@ -76,7 +89,7 @@ async function clone(url: string, flags: CloneFlags): Promise<void> {
   reporter.start(url);
   let result: Awaited<ReturnType<typeof mimic>>;
   try {
-    result = await mimic(url, options, Boolean(force), reporter.hooks(abort.signal), access);
+    result = await mimic(url, options, Boolean(force), reporter.hooks(abort.signal), access, Boolean(resume));
   } finally {
     reporter.stop();
   }
@@ -86,7 +99,7 @@ async function clone(url: string, flags: CloneFlags): Promise<void> {
     reporter.summary(result, (performance.now() - started) / 1000);
     if (archive) console.log(quiet ? archive : `  ${archive}`);
   }
-  if (open) openExternal(path.join(result.dir, 'home.html'));
+  if (open) openExternal(path.join(result.dir, result.manifest.templates[0]!.file));
 }
 
 async function writeZip(out: string, name: string): Promise<string> {
@@ -111,9 +124,9 @@ const program = new Command('mimic')
   .version(VERSION)
   .argument('[url]', 'site to clone, e.g. example.com')
   .optionsGroup('Crawling:')
-  .option('--max-pages <n>', `pages to visit (default ${DEFAULTS.maxPages})`, number)
+  .option('--max-pages <n>', 'pages to visit, or "none" (default no limit)', limit)
   .option('--max-minutes <n>', 'stop visiting pages after this long, then build (default no limit)', number)
-  .option('--max-depth <n>', `links to follow from the home page (default ${DEFAULTS.maxDepth})`, number)
+  .option('--max-depth <n>', `links to follow from the home page, when --max-pages is set (default ${DEFAULTS.maxDepth})`, number)
   .option('--concurrency <n>', `parallel page requests (default ${DEFAULTS.concurrency})`, number)
   .option('--delay <ms>', `gap between page requests (default ${DEFAULTS.delay})`, number)
   .option('--timeout <ms>', `per-request timeout (default ${DEFAULTS.timeout})`, number)
@@ -124,6 +137,7 @@ const program = new Command('mimic')
   .option('--also-visit <address>', 'extra page to visit, even outside the folder or patterns (repeatable)', collect)
   .option('--subdomains', 'also visit subdomains')
   .option('--whole-site', 'leave the starting folder and visit the whole site')
+  .option('--no-trap-guard', 'follow endless links such as calendars and filter combinations')
   .option('--ignore-robots', 'ignore robots.txt (only for sites you may copy)')
   .option('--user-agent <text>', 'User-Agent header')
   .option('--language <list>', 'preferred language, e.g. "fr" or "fr-FR,fr;q=0.9"')
@@ -133,7 +147,8 @@ const program = new Command('mimic')
   .option('--cookie <text>', 'cookies to send, e.g. "session=abc; theme=dark"')
   .option('--header <line>', 'extra header, e.g. "X-Preview: yes" (repeatable)', collect)
   .option('--proxy-login <user[:password]>', 'login for the proxy; the password can come from MIMIC_PROXY_PASSWORD')
-  .optionsGroup('Templates:')
+  .optionsGroup('Pages:')
+  .addOption(new Option('--save <mode>', 'one file per layout, or every page at its own path').choices(['templates', 'pages']))
   .addOption(new Option('--render <mode>', 'how to load pages').choices(['auto', 'browser', 'http']))
   .addOption(new Option('--scripts <mode>', 'what to do with JavaScript').choices(['auto', 'keep', 'strip']))
   .option('--similarity <n>', `0.1-1, higher means more templates (default ${DEFAULTS.similarity})`, number)
@@ -144,8 +159,10 @@ const program = new Command('mimic')
   .option('--no-format', 'leave HTML and CSS as they came')
   .option('--no-thumbnails', 'skip the screenshots used by the panel')
   .optionsGroup('Output:')
+  .option('--name <text>', 'project name, also used for the folder (default the site address)')
   .option('-o, --out <dir>', `output folder (default ${DEFAULTS.out})`)
   .option('-f, --force', 'replace an earlier clone of the same site')
+  .option('--resume', 'continue a stopped run of this site that saves every page')
   .option('--zip', 'also save the clone as a ZIP file')
   .option('--open', 'open the result when done')
   .option('-v, --verbose', 'list every page')
@@ -154,7 +171,7 @@ const program = new Command('mimic')
   .action(async (url: string | undefined, flags: CloneFlags) => {
     if (!url) program.help();
     // Commander sets these to true when the flag is absent, which would hide the config file.
-    for (const key of ['format', 'thumbnails']) if (program.getOptionValueSource(key) === 'default') delete flags[key];
+    for (const key of ['format', 'thumbnails', 'trapGuard']) if (program.getOptionValueSource(key) === 'default') delete flags[key];
     await clone(url as string, flags);
   });
 
@@ -174,7 +191,14 @@ program
   .command('list')
   .description('list the sites you have cloned')
   .action(async () => {
-    const sites = await listSites(path.resolve((await loadConfig()).out));
+    const root = path.resolve((await loadConfig()).out);
+    const [sites, unfinished] = await Promise.all([listSites(root), listUnfinished(root)]);
+    for (const u of unfinished) {
+      console.log(
+        `  Stopped: ${u.name}, ${u.pages} pages saved${u.left ? `, ${u.left} left` : ''}. Continue with: mimic ${u.source}${u.options.name ? ` --name "${u.options.name}"` : ''} --resume`,
+      );
+    }
+    if (!sites.length && unfinished.length) return;
     if (!sites.length) return console.log('No clones yet. Start with: mimic example.com');
     const rows = sites.map(({ name, manifest: m }) => [
       name,
@@ -183,13 +207,13 @@ program
       size(m.stats.bytes),
       new Date(m.createdAt).toLocaleString(),
     ]);
-    console.log(table(['Site', 'Templates', 'Pages', 'Size', 'Cloned'], rows));
+    console.log(table(['Folder', 'Files', 'Pages', 'Size', 'Cloned'], rows));
   });
 
 program
   .command('zip')
   .description('save an earlier clone as a ZIP file')
-  .argument('<site>', 'folder name, as shown by "mimic list"')
+  .argument('<folder>', 'folder name, as shown by "mimic list"')
   .action(async (name: string) => console.log(await writeZip((await loadConfig()).out, name)));
 
 program.parseAsync().catch((e: Error) => {

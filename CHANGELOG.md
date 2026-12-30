@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.4.0
+
+### Added
+- Save every page at its original path, with links that open the exact local page (`--save pages`, or What to save on the New clone page). Templates stay the default.
+- Project names (`--name`, or Project name on the New clone page), so one site can have several clones.
+- Stopped runs that save every page can be resumed (`--resume`).
+- Runs show time spent, estimated time left, speed, size, and pages visited, left, found and failed.
+- A run that stops at a limit says how many found pages were not visited.
+- Protection from endless links such as calendars and filter combinations. Turn it off with `--no-trap-guard`.
+
+### Changed
+- There is no page limit by default. A limit can be up to 100,000 pages, and the link depth applies only with a limit.
+- Panel: settings are in tabs that show what you changed, and open by themselves on a mistake.
+- Panel: New clone shows the replace and resume options only when they apply, and Settings can undo unsaved changes.
+- Pages with the same content are saved once.
+- Files that a page links to on the same site, such as PDFs, are saved too, and links to them are local.
+- Links to a sorted or filtered version of a saved page open that page.
+- Pages are kept on disk during a run, so large sites need less memory.
+
 ## 1.3.0
 
 ### Added

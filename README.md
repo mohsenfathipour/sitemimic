@@ -5,8 +5,8 @@
 <h1 align="center">Site Mimic</h1>
 
 <p align="center">
-  <b>Turn a website into a clean, offline theme.</b><br>
-  One HTML template per layout, from the command line or a local web panel.
+  <b>Clone a website to clean, offline HTML.</b><br>
+  One template per layout or every page, from a local web panel or the command line.
 </p>
 
 <p align="center">
@@ -24,7 +24,21 @@ Use it for redesigns, migrations and backups of sites you own or have permission
 
 ## What you can do
 
-### Clone a site with one command
+### Clone a site from the panel
+
+```bash
+mimic panel
+```
+
+The panel opens in your browser. Enter an address, give the project a name, choose what to save and press **Start clone**.
+
+![New clone form with a site address, a project name and the choice between Templates and Every page](docs/screenshots/new.png)
+
+Follow the run live: time spent, estimated time left, pages visited and pages still to go.
+
+![Runs page: a clone in progress with a progress bar, time spent and left, and page counts](docs/screenshots/runs.png)
+
+### Or with one command
 
 ```bash
 mimic example.com
@@ -42,11 +56,13 @@ mimics/example.com/
 
 Links between pages point to the right template, trackers are removed, and the HTML and CSS are formatted so they are easy to edit. Pages that need JavaScript are opened in a headless browser automatically.
 
-### Run it from a web panel
+### Save every page
 
-`mimic panel` opens a panel on your own machine. Start a clone, follow it live and cancel it if you need to.
+```bash
+mimic example.com --save pages
+```
 
-![Runs page: a clone in progress with a progress bar and a list of fetched pages](docs/screenshots/runs.png)
+Each page gets its own file at its original path (`/blog/post-1` becomes `blog/post-1/index.html`), and links open the exact local page. CSS, images and other files are shared, so each is downloaded once.
 
 ### Browse and export your clones
 
@@ -78,9 +94,27 @@ Chromium is used for pages that need JavaScript and for thumbnails. If Google Ch
 | `mimic zip <site>` | Save a clone as a ZIP file |
 | `mimic --help` | Show every option |
 
-If the address includes a folder, such as `example.com/docs/`, only pages inside it are visited. End the folder with a slash. Add `--whole-site` to visit everything.
+`mimic example.com` covers `example.com/*`. If the address includes a folder, such as `example.com/docs/`, only pages inside it are visited. End the folder with a slash. Add `--whole-site` to visit everything.
 
-A second clone of the same site is refused unless you add `--force`, because it would replace your edits.
+Give a project its own name with `--name "Client redesign"`. The name is used for the folder too, so you can keep several clones of one site. Without a name, the site's address is used.
+
+A second clone with the same name is refused unless you add `--force`, because it would replace your edits.
+
+### Limits and stopped runs
+
+A run visits every page of the site or folder. To stop earlier, set `--max-pages`; the run then says how many of the pages it found were not visited. `--max-depth` applies only together with `--max-pages`. Large sites can take hours, so set a limit for a first try.
+
+With `--save pages`, a run that was cancelled, crashed or reached a limit can go on where it stopped. It keeps its settings, except for the ones you give now:
+
+```bash
+mimic example.com --resume --max-pages 500
+```
+
+Add `--force` if that run already produced a clone, because it will be replaced. Until a run is complete, its pages are kept in `mimics/.partial-<site>`. `mimic list` and the panel's Sites page show stopped runs, and the panel can discard them.
+
+### Endless links
+
+Some sites can generate addresses forever. Site Mimic treats `?a=1&b=2` and `?b=2&a=1` as one page, ignores tracking and session parameters, and does not save a page with the same content twice. It also stops following filter combinations, calendars, repeating folders and long series of near-identical pages. The run and `mimic.json` list what was skipped. If it skipped pages you want, add them with `--also-visit` or turn the check off with `--no-trap-guard`.
 
 For scripts, `--json` prints the full result and `--quiet` prints only the output folder. The exit code is 0 on success, 1 on failure and 130 when cancelled.
 
@@ -90,12 +124,14 @@ The panel's Settings page saves your defaults to `mimic.config.json` in the curr
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--max-pages` | `100` | Pages to visit |
+| `--name` | the site address | Project name, also used for the folder |
+| `--save` | `templates` | `templates` for one file per layout, `pages` for every page at its original path |
+| `--max-pages` | none | Pages to visit |
 | `--max-minutes` | none | Stop visiting pages after this long, then build the templates |
 | `--include` | all | Visit only matching pages. Repeatable. |
 | `--exclude` | none | Never visit matching pages. Repeatable, and wins over `--include`. |
 | `--also-visit` | none | Extra page to visit, even outside the folder or patterns. Repeatable. |
-| `--max-depth` | `5` | Links to follow from the home page |
+| `--max-depth` | `5` | Links to follow from the home page, when `--max-pages` is set |
 | `--concurrency` | `4` | Parallel page requests |
 | `--delay` | `200` | Milliseconds between page requests |
 | `--retries` | `2` | Extra attempts when the site is busy or the connection drops |
@@ -109,6 +145,7 @@ The panel's Settings page saves your defaults to `mimic.config.json` in the curr
 | `--max-total-mb` | none | Stop saving images, fonts and media after this much |
 | `--skip-types` | none | Files to leave on the live site: `images`, `fonts`, `media`, `other` |
 | `--whole-site` | off | Visit the whole site even when the address is inside a folder |
+| `--no-trap-guard` | off | Follow endless links such as calendars and filter combinations |
 | `--ignore-robots` | off | Ignore `robots.txt`. Only for sites you may copy. |
 
 ### Patterns
@@ -155,7 +192,7 @@ The panel has no login. It listens only on `127.0.0.1` and refuses requests from
 Raise `--similarity` (for example `0.8`) to split more, or lower it (for example `0.5`) to merge more.
 
 **A layout or some content is missing.**
-For a missing layout, raise `--max-pages` or `--max-depth`. For missing content, try `--render browser`.
+For a missing layout, raise or remove `--max-pages`. For missing content, try `--render browser`.
 
 **Why do menus or sliders not work?**
 On app-style sites (React, Vue, Next.js), scripts are removed because they usually break without their server. Try `--scripts keep`.
@@ -164,7 +201,7 @@ On app-style sites (React, Vue, Next.js), scripts are removed because they usual
 Almost. Files that could not be downloaded keep their live address and are listed in `mimic.json`. Embedded frames such as YouTube need a connection, and files that only JavaScript requests are not saved.
 
 **Why do some links go to `#`?**
-Their page was not visited, and the visited pages beside it do not share one layout, so any guess could open the wrong page. Raise `--max-pages` to visit more. The original address is kept in `data-mimic-href`. Forms are disconnected too, so a copy never submits to the live site.
+Their page was not saved, so there is no local file to open. Raise or remove `--max-pages`, or use `--save pages` to save them all. The original address is kept in `data-mimic-href`. Forms are disconnected too, so a copy never submits to the live site.
 
 **Does it work on sites that need a login?**
 Yes, if it uses an HTTP login or you can supply cookies. See [Private and staging sites](#private-and-staging-sites). Site Mimic does not fill in login forms or get past bot protection.

@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { AssetKind, Options } from './config.ts';
 import type { Fetched, Fetcher } from './fetcher.ts';
 import { prettify } from './format.ts';
+import { readLines, writeLines } from './store.ts';
 import { resolve } from './url.ts';
 
 const FOLDERS: [folder: string, type: RegExp, ext: RegExp][] = [
@@ -45,6 +46,14 @@ export interface AssetStats {
   failed: { url: string; error: string }[];
 }
 
+/** A file kept from an earlier run. Stylesheets are not kept: the files they point to may be missing. */
+interface StoredFile {
+  url: string;
+  local: string;
+  hash: string;
+  bytes: number;
+}
+
 /** Downloads each asset once and hands back its path, relative to the site root. */
 export class AssetStore {
   readonly stats: AssetStats = { saved: 0, bytes: 0, skipped: 0, failed: [] };
@@ -53,6 +62,11 @@ export class AssetStore {
   private names = new Set<string>();
   private pending = new Set<Promise<void>>();
   private errors: unknown[] = [];
+  private index?: string;
+  private stored = new Map<string, StoredFile>();
+  /** Stored files that this run has not used yet, by path. */
+  private unused = new Map<string, StoredFile>();
+  private writes = new Map<string, Promise<void>>();
   private active = 0;
   private waiting: (() => void)[] = [];
   private fetcher: Fetcher;
@@ -68,6 +82,36 @@ export class AssetStore {
     this.options = options;
     this.concurrency = options.concurrency * 2;
     this.onSaved = onSaved;
+  }
+
+  /** Records saved files in `index`, and reuses the ones an earlier run recorded there. */
+  async resume(index: string): Promise<void> {
+    const files = await readLines<StoredFile>(index);
+    await writeLines(index, files);
+    this.index = index;
+    for (const file of files) {
+      this.stored.set(file.url, file);
+      this.unused.set(file.local, file);
+      this.names.add(file.local.toLowerCase());
+      this.byHash.set(file.hash, file.local);
+    }
+  }
+
+  /** Paths of files from an earlier run that nothing refers to any more. */
+  get leftovers(): string[] {
+    return [...this.unused.keys()];
+  }
+
+  private reuse(local: string): string {
+    const file = this.unused.get(local);
+    if (file) {
+      this.unused.delete(local);
+      this.spent += file.bytes;
+      this.stats.saved++;
+      this.stats.bytes += file.bytes;
+      this.onSaved();
+    }
+    return local;
   }
 
   /**
@@ -124,6 +168,8 @@ export class AssetStore {
     const rawName = new URL(url).pathname.split('/').pop() ?? '';
     const urlExt = /\.([a-z\d]{1,5})$/i.exec(rawName)?.[1]?.toLowerCase() ?? '';
     const urlFolder = FOLDERS.find(([, , ext]) => ext.test(urlExt))?.[0];
+    const kept = this.stored.get(url);
+    if (kept && (!this.unused.has(kept.local) || !this.isUnwanted(kept.local.split('/')[1]!, kept.bytes))) return this.reuse(kept.local);
     let file: Fetched;
     try {
       await this.acquire();
@@ -151,8 +197,19 @@ export class AssetStore {
     // byte-identical files from the same directory count as duplicates.
     const origin = folder === 'css' ? new URL('.', file.url).href : '';
     const hash = createHash('sha256').update(origin).update(file.body).digest('hex');
-    const duplicate = this.byHash.get(`${folder}:${hash}`);
-    if (duplicate) return duplicate;
+    const id = `${folder}:${hash}`;
+    const record = (local: string) =>
+      this.index && folder !== 'css'
+        ? appendFile(this.index, `${JSON.stringify({ url, local, hash: id, bytes: file.body.length })}\n`)
+        : undefined;
+    const duplicate = this.byHash.get(id);
+    if (duplicate) {
+      this.background(async () => {
+        await this.writes.get(duplicate);
+        await record(duplicate);
+      });
+      return this.reuse(duplicate);
+    }
     if (this.isUnwanted(folder, file.body.length)) {
       this.stats.skipped++;
       return null;
@@ -170,16 +227,29 @@ export class AssetStore {
     // Compared in lower case because macOS and Windows ignore case.
     if (this.names.has(local.toLowerCase())) local = `assets/${folder}/${stem}-${hash.slice(0, 8)}${suffix}`;
     this.names.add(local.toLowerCase());
-    this.byHash.set(`${folder}:${hash}`, local);
+    this.byHash.set(id, local);
 
     // Written in the background: stylesheets that import each other would
     // otherwise wait on one another forever.
     const { body, url: finalUrl } = file;
-    const task = this.write(local, folder === 'css' ? () => this.stylesheet(body.toString('utf8'), finalUrl) : async () => body)
+    const write = this.background(() =>
+      this.write(local, folder === 'css' ? () => this.stylesheet(body.toString('utf8'), finalUrl) : async () => body),
+    );
+    this.writes.set(local, write);
+    this.background(async () => {
+      await write;
+      // Listed only once it is complete, so a killed run never leaves half a file in use.
+      if (!this.errors.length) await record(local);
+    });
+    return local;
+  }
+
+  private background(work: () => Promise<void>): Promise<void> {
+    const task: Promise<void> = work()
       .catch((e) => void this.errors.push(e))
       .finally(() => this.pending.delete(task));
     this.pending.add(task);
-    return local;
+    return task;
   }
 
   private async stylesheet(text: string, url: string): Promise<string> {

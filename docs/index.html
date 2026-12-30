@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Site Mimic: turn a website into a clean, offline theme</title>
-<meta name="description" content="Site Mimic is a free, open-source website cloner. It groups pages that share a layout and saves one tidy, offline HTML template for each, from the command line or a local web panel.">
+<title>Site Mimic: free website cloner with a visual panel</title>
+<meta name="description" content="Clone a website to clean, offline HTML from a simple panel on your own computer. Save one template per layout or every page. Free and open source.">
+<meta name="robots" content="max-image-preview:large">
 <link rel="canonical" href="https://sitemimic.mohsenfathipour.com/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.png">
@@ -12,85 +13,135 @@
 <meta name="theme-color" content="#111514" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Site Mimic">
-<meta property="og:title" content="Site Mimic: turn a website into a clean, offline theme">
-<meta property="og:description" content="One tidy HTML template per layout, from the command line or a local web panel. Free and open source.">
+<meta property="og:title" content="Site Mimic: free website cloner with a visual panel">
+<meta property="og:description" content="Clone a website to clean, offline HTML from a simple panel on your own computer. Save one template per layout or every page. Free and open source.">
 <meta property="og:url" content="https://sitemimic.mohsenfathipour.com/">
 <meta property="og:image" content="https://sitemimic.mohsenfathipour.com/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="40 pages of a bookshop grouped into 3 templates">
+<meta property="og:image:alt" content="The Site Mimic panel previewing a cloned bookshop">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
-  "@type": "SoftwareApplication",
-  "name": "Site Mimic",
-  "description": "Clones a website into a clean, offline theme with one HTML template per layout.",
-  "applicationCategory": "DeveloperApplication",
-  "operatingSystem": "macOS, Linux",
-  "url": "https://sitemimic.mohsenfathipour.com/",
-  "downloadUrl": "https://github.com/mohsenfathipour/sitemimic",
-  "license": "https://opensource.org/licenses/MIT",
-  "image": "https://sitemimic.mohsenfathipour.com/og.png",
-  "offers": {
-    "@type": "Offer",
-    "price": "0",
-    "priceCurrency": "USD"
-  }
-}
-</script>
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "FAQPage",
-  "mainEntity": [
+  "@graph": [
     {
-      "@type": "Question",
-      "name": "How is it different from HTTrack?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "HTTrack saves every page of a site. Site Mimic keeps one cleaned template for each layout, so a blog with 200 posts becomes a single post template. If you need a full page-by-page mirror, use HTTrack."
+      "@type": "WebSite",
+      "@id": "https://sitemimic.mohsenfathipour.com/#website",
+      "url": "https://sitemimic.mohsenfathipour.com/",
+      "name": "Site Mimic",
+      "description": "Clone a website to clean, offline HTML from a simple panel on your own computer. Save one template per layout or every page. Free and open source.",
+      "inLanguage": "en"
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://sitemimic.mohsenfathipour.com/#app",
+      "name": "Site Mimic",
+      "description": "Clone a website to clean, offline HTML from a simple panel on your own computer. Save one template per layout or every page. Free and open source.",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "macOS, Linux",
+      "softwareRequirements": "Node.js 22.18 or newer",
+      "url": "https://sitemimic.mohsenfathipour.com/",
+      "downloadUrl": "https://github.com/mohsenfathipour/sitemimic",
+      "license": "https://opensource.org/licenses/MIT",
+      "image": "https://sitemimic.mohsenfathipour.com/og.png",
+      "screenshot": [
+        "https://sitemimic.mohsenfathipour.com/screenshots/templates-2040.webp",
+        "https://sitemimic.mohsenfathipour.com/screenshots/new-2040.webp",
+        "https://sitemimic.mohsenfathipour.com/screenshots/runs-2040.webp",
+        "https://sitemimic.mohsenfathipour.com/screenshots/sites-2040.webp"
+      ],
+      "featureList": [
+        "Local web panel",
+        "One HTML template per layout",
+        "Full copy of every page",
+        "Pages built with JavaScript",
+        "Resume stopped runs",
+        "ZIP download"
+      ],
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
       }
     },
     {
-      "@type": "Question",
-      "name": "Does it work with React, Vue or Next.js sites?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Yes. Pages that need JavaScript are opened in a headless browser and saved as finished HTML. Their scripts are removed by default because they usually break without a server, so menus and sliders may not respond."
-      }
-    },
-    {
-      "@type": "Question",
-      "name": "Is the result fully offline?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Almost. Files that could not be downloaded keep their live address and are listed in mimic.json. Embedded frames such as YouTube still need a connection."
-      }
-    },
-    {
-      "@type": "Question",
-      "name": "What if two layouts get mixed up?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Grouping is a best guess. Raise the similarity setting to split pages into more templates, or lower it to merge them."
-      }
-    },
-    {
-      "@type": "Question",
-      "name": "Can it copy sites behind a login?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Yes, if it uses an HTTP login or you can supply cookies. It does not fill in login forms or get past bot protection."
-      }
-    },
-    {
-      "@type": "Question",
-      "name": "Which sites may I clone?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Sites you own or have permission to copy. Site Mimic follows robots.txt by default."
-      }
+      "@type": "FAQPage",
+      "@id": "https://sitemimic.mohsenfathipour.com/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Do I need to know the command line?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Only to install it and to open the panel with one command. After that you can do everything in the panel."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I clone a whole website, or only part of it?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Both. example.com covers the whole site, and example.com/docs/ covers only that folder. There is no page limit unless you set one."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is Site Mimic free?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. It is open source under the MIT license, and there is no account to create. It runs on your own computer, so your clones are not uploaded anywhere."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How is it different from HTTrack?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "HTTrack mirrors every page. Site Mimic can do that too, but by default it keeps one cleaned template for each layout. It also opens pages in a browser when they need JavaScript."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does it work with React, Vue or Next.js sites?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Pages that need JavaScript are opened in a headless browser and saved as finished HTML. Their scripts are removed by default because they usually break without a server, so menus and sliders may not respond."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is the result fully offline?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Almost. Files that could not be downloaded keep their live address and are listed in mimic.json. Embedded frames such as YouTube still need a connection."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What if two layouts get mixed up?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Grouping is a best guess. Raise the similarity setting to split pages into more templates, or lower it to merge them."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can it copy sites behind a login?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes, if it uses an HTTP login or you can supply cookies. It does not fill in login forms or get past bot protection."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Which sites may I clone?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Sites you own or have permission to copy. Site Mimic follows robots.txt by default."
+          }
+        }
+      ]
     }
   ]
 }
@@ -125,7 +176,12 @@ p { margin: 0; }
 .lead { font-size: 20px; color: var(--muted); max-width: 36em; }
 .muted { color: var(--muted); }
 .hero { padding: 76px 0 84px; }
-.cta { display: flex; flex-wrap: wrap; gap: 12px; margin: 30px 0 60px; }
+.cta { display: flex; flex-wrap: wrap; gap: 12px; margin: 30px 0 48px; }
+.shot { width: 100%; border: 1px solid var(--line); border-radius: 12px; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; vertical-align: top; padding: 14px 20px 14px 0; border-bottom: 1px solid var(--line); }
+tbody td { color: var(--muted); }
 .btn { padding: 12px 20px; border-radius: 9px; border: 1px solid var(--line); background: var(--card); color: var(--text); font-weight: 600; text-decoration: none; }
 .btn:hover { border-color: var(--muted); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
@@ -175,32 +231,40 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
 <body>
 <header class="nav"><div class="wrap">
   <a class="brand" href="#top"><img src="logo.svg" alt="" width="30" height="30">Site Mimic</a>
-  <nav aria-label="Main"><a class="hide-sm" href="#features">Features</a><a href="#install">Install</a><a class="hide-sm" href="#faq">FAQ</a><a href="https://github.com/mohsenfathipour/sitemimic">GitHub</a></nav>
+  <nav aria-label="Main"><a class="hide-sm" href="#panel">The panel</a><a class="hide-sm" href="#templates">Templates</a><a href="#install">Install</a><a class="hide-sm" href="#faq">FAQ</a><a href="https://github.com/mohsenfathipour/sitemimic">GitHub</a></nav>
 </div></header>
 <main id="top">
   <div class="hero"><div class="wrap">
-    <h1>Turn a website into a clean, offline theme</h1>
-    <p class="lead">Site Mimic visits a site, works out which pages share a layout, and saves one tidy HTML template for each. Free and open source.</p>
-    <div class="cta"><a class="btn primary" href="#install">Install Site Mimic</a><a class="btn" href="https://github.com/mohsenfathipour/sitemimic">View on GitHub</a></div>
+    <h1>Clone a website from a simple panel</h1>
+    <p class="lead">Site Mimic is a free website cloner that runs on your own computer. Enter an address, press Start, and get clean HTML that works offline.</p>
+    <div class="cta"><a class="btn primary" href="#install">Install Site Mimic</a><a class="btn" href="#panel">See how it works</a></div>
+    <img src="screenshots/templates-1020.webp" srcset="screenshots/templates-1020.webp 1020w, screenshots/templates-2040.webp 2040w" sizes="(max-width: 1168px) calc(100vw - 48px), 1120px" fetchpriority="high" class="shot" width="2040" height="1275" alt="The Site Mimic panel: three templates of a cloned bookshop with thumbnails, and a large desktop preview of the home page">
+  </div></div>
+
+  <section id="panel"><div class="wrap">
+    <h2>From an address to a finished copy</h2>
+    <p class="sub">Once it is installed, everything happens in the panel. It opens in your browser, and your clones stay on your computer.</p>
+    <div class="feature"><div><h3>Enter the address and name the project</h3><p>Choose one clean file per layout, or every page. A whole site or just one folder, with no page limit unless you set one.</p></div>
+      <img src="screenshots/new-1020.webp" srcset="screenshots/new-1020.webp 1020w, screenshots/new-2040.webp 2040w" sizes="(max-width: 820px) calc(100vw - 48px), 660px" loading="lazy" width="2040" height="1275" alt="New clone form with a site address, a project name and the choice between Templates and Every page"></div>
+    <div class="feature"><div><h3>Watch it run</h3><p>See the time spent, an estimate of the time left, and how many pages are done and still to go. Stop a full copy whenever you like and resume it later.</p></div>
+      <img src="screenshots/runs-1020.webp" srcset="screenshots/runs-1020.webp 1020w, screenshots/runs-2040.webp 2040w" sizes="(max-width: 820px) calc(100vw - 48px), 660px" loading="lazy" width="2040" height="1275" alt="A clone in progress: time spent, time left, pages visited and pages left above a list of fetched pages"></div>
+    <div class="feature"><div><h3>Preview and download</h3><p>All your projects are in one place. Check them at desktop, tablet and mobile widths, then download a ZIP file.</p></div>
+      <img src="screenshots/sites-1020.webp" srcset="screenshots/sites-1020.webp 1020w, screenshots/sites-2040.webp 2040w" sizes="(max-width: 820px) calc(100vw - 48px), 660px" loading="lazy" width="2040" height="1275" alt="The Sites page with three cloned projects, their thumbnails, page counts and sizes"></div>
+  </div></section>
+
+  <section id="templates"><div class="wrap">
+    <h2>One HTML template for each layout</h2>
+    <p class="sub">A blog with 200 posts needs one post template, not 200 files. Site Mimic works out which pages share a layout and keeps a tidy copy of each. Use it to start a redesign or prepare a migration.</p>
     <figure class="map">
-      <div><h3>40 pages visited</h3><div class="tiles" role="img" aria-label="40 pages in three colors, one color for each layout"><i class="a"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i></div></div>
+      <div><h3>40 pages visited</h3><div class="tiles" role="img" aria-label="40 pages in three colors, one color for each layout"><i class="a"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i><i class="b"></i><i class="b"></i><i class="c"></i><i class="b"></i></div></div>
       <svg class="arrow" viewBox="0 0 44 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h38M31 3l9 9-9 9"/></svg>
       <div><h3>3 templates saved</h3><ul class="outs">
           <li class="a"><img src="demo/home.jpg" width="640" height="400" alt=""><div><code>home.html</code><span>1 page</span></div></li>
-          <li class="b"><img src="demo/category-detail.jpg" width="640" height="400" alt=""><div><code>category-detail.html</code><span>29 pages</span></div></li>
-          <li class="c"><img src="demo/catalogue-detail.jpg" width="640" height="400" alt=""><div><code>catalogue-detail.html</code><span>10 pages</span></div></li>
+          <li class="b"><img src="demo/category-detail.jpg" width="640" height="400" alt=""><div><code>category-detail.html</code><span>27 pages</span></div></li>
+          <li class="c"><img src="demo/catalogue-detail.jpg" width="640" height="400" alt=""><div><code>catalogue-detail.html</code><span>12 pages</span></div></li>
         </ul></div>
       <figcaption>A real run on books.toscrape.com, a public practice site, with a limit of 40 pages.</figcaption>
     </figure>
-  </div></div>
-
-  <section id="features"><div class="wrap">
-    <h2>From address to editable templates</h2>
-    <p class="sub">Use it to start a redesign, prepare a migration or keep an offline copy of a site you own.</p>
-    <div class="feature"><div><h3>Preview every template</h3><p>Check each one at desktop, tablet and mobile widths, see which pages it covers, and download the whole theme as a ZIP file.</p></div>
-      <img src="screenshots/templates.png" width="2040" height="1275" loading="lazy" alt="The panel showing three bookshop templates with thumbnails and a large desktop preview"></div>
-    <div class="feature"><div><h3>Follow a clone as it runs</h3><p>The panel runs on your own machine. Watch pages arrive, cancel when you like, and keep your settings for next time.</p></div>
-      <img src="screenshots/runs.png" width="2040" height="1275" loading="lazy" alt="A clone in progress: 13 of 40 pages visited, with a list of fetched pages"></div>
   </div></section>
 
   <section><div class="wrap split">
@@ -217,27 +281,45 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
 └── mimic.json</code></pre></div>
     <dl>
       <div><dt>Trackers removed</dt><dd>Common analytics, ad and tag manager scripts are taken out.</dd></div>
-      <div><dt>Links that work offline</dt><dd>Each link opens the template that stands in for its page.</dd></div>
+      <div><dt>Links that work offline</dt><dd>Links between saved pages, images, styles and files such as PDFs become relative paths.</dd></div>
       <div><dt>Readable code</dt><dd>HTML and CSS are formatted, and assets are sorted into folders.</dd></div>
       <div><dt>Shared parts saved once</dt><dd>The header and footer that templates share are also saved on their own.</dd></div>
       <div><dt>JavaScript sites included</dt><dd>Pages that need a browser to load are opened in one automatically.</dd></div>
     </dl>
   </div></section>
 
+  <section id="compare"><div class="wrap">
+    <h2>An HTTrack alternative for modern sites</h2>
+    <p class="sub">HTTrack is a proven choice for mirroring plain HTML sites. Site Mimic is made for sites that need JavaScript, and for code you want to keep working on.</p>
+    <div class="scroll"><table>
+      <thead><tr><td></td><th scope="col">Site Mimic</th><th scope="col">HTTrack</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Saves</th><td>One template per layout, or every page</td><td>Every page</td></tr>
+        <tr><th scope="row">Pages built with JavaScript</th><td>Opened in a real browser, then saved</td><td>Not rendered</td></tr>
+        <tr><th scope="row">Code</th><td>Formatted, with common trackers removed</td><td>Kept close to the original</td></tr>
+        <tr><th scope="row">Needs</th><td>Node.js</td><td>Nothing else</td></tr>
+      </tbody>
+    </table></div>
+  </div></section>
+
   <section id="install"><div class="wrap">
-    <h2>Install</h2>
-    <p class="sub">You need Node.js 22.18 or newer.</p>
+    <h2>Install it and open the panel</h2>
+    <p class="sub">You need <a href="https://nodejs.org/">Node.js</a> 22.18 or newer, and Git. Paste these lines into a terminal. The last one opens the panel in your browser.</p>
     <div class="install"><pre><code id="commands">git clone https://github.com/mohsenfathipour/sitemimic.git
 cd sitemimic
 npm install
 npx playwright install chromium
-npm link</code></pre><button class="copy" type="button" aria-live="polite" hidden>Copy</button></div>
-    <p class="muted">Then run <code>mimic example.com</code> to clone a site, or <code>mimic panel</code> to open the web panel. All options are in the <a href="https://github.com/mohsenfathipour/sitemimic#readme">README</a>.</p>
+npm link
+mimic panel</code></pre><button class="copy" type="button" aria-live="polite" hidden>Copy</button></div>
+    <p class="muted">Next time you only need <code>mimic panel</code>. Prefer the command line? <code>mimic example.com</code> does the same job, and the <a href="https://github.com/mohsenfathipour/sitemimic#readme">README</a> lists every option.</p>
   </div></section>
 
   <section id="faq"><div class="wrap">
     <h2>FAQ</h2>
-      <details><summary>How is it different from HTTrack?</summary><p>HTTrack saves every page of a site. Site Mimic keeps one cleaned template for each layout, so a blog with 200 posts becomes a single post template. If you need a full page-by-page mirror, use HTTrack.</p></details>
+      <details><summary>Do I need to know the command line?</summary><p>Only to install it and to open the panel with one command. After that you can do everything in the panel.</p></details>
+      <details><summary>Can I clone a whole website, or only part of it?</summary><p>Both. example.com covers the whole site, and example.com/docs/ covers only that folder. There is no page limit unless you set one.</p></details>
+      <details><summary>Is Site Mimic free?</summary><p>Yes. It is open source under the MIT license, and there is no account to create. It runs on your own computer, so your clones are not uploaded anywhere.</p></details>
+      <details><summary>How is it different from HTTrack?</summary><p>HTTrack mirrors every page. Site Mimic can do that too, but by default it keeps one cleaned template for each layout. It also opens pages in a browser when they need JavaScript.</p></details>
       <details><summary>Does it work with React, Vue or Next.js sites?</summary><p>Yes. Pages that need JavaScript are opened in a headless browser and saved as finished HTML. Their scripts are removed by default because they usually break without a server, so menus and sliders may not respond.</p></details>
       <details><summary>Is the result fully offline?</summary><p>Almost. Files that could not be downloaded keep their live address and are listed in mimic.json. Embedded frames such as YouTube still need a connection.</p></details>
       <details><summary>What if two layouts get mixed up?</summary><p>Grouping is a best guess. Raise the similarity setting to split pages into more templates, or lower it to merge them.</p></details>
