@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Desktop app for Windows, Mac and Linux, for using Site Mimic without a terminal or Node.js. Clones are saved in Site Mimic in your Documents folder.
+- Panel: a Home page to start a clone, follow the running one, resume a stopped one, and see your recent sites and the space they use.
+
+### Changed
+- Panel: new design with icons, rounded cards, a progress ring for running clones, and a menu at the bottom of the screen on phones.
+
+### Fixed
+- Panel: New clone puts the cursor in the address field.
+
 ## 1.5.0
 
 After updating, run `npm install`: this version has a new dependency, esbuild.

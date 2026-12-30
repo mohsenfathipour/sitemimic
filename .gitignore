@@ -2,3 +2,4 @@ node_modules/
 dist/
 mimics/
 .DS_Store
+desktop/release/

@@ -12,6 +12,15 @@ const el = (tag, props = {}, ...children) => {
   return node;
 };
 
+const svg = (tag, props = {}, ...children) => {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [key, value] of Object.entries(props)) node.setAttribute(key, value);
+  node.append(...children);
+  return node;
+};
+/** An icon from the set in index.html. */
+const icon = (name) => svg('svg', { class: 'icon', 'aria-hidden': 'true' }, svg('use', { href: `#i-${name}` }));
+
 // Each group is a tab on the Settings page and in the Advanced part of New clone.
 const SETTINGS = [
   [
@@ -167,7 +176,10 @@ function confirmAction(title, text, action) {
 }
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const size = (bytes) => (bytes < 1048576 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
+const size = (bytes) => {
+  if (bytes < 1048576) return `${Math.ceil(bytes / 1024)} KB`;
+  return bytes < 1073741824 ? `${(bytes / 1048576).toFixed(1)} MB` : `${(bytes / 1073741824).toFixed(1)} GB`;
+};
 const when = (iso) => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 const duration = (seconds) => {
   const s = Math.max(0, Math.round(seconds));
@@ -209,6 +221,55 @@ const heading = (title, sub, ...actions) =>
     { className: 'head' },
     el('div', {}, el('h1', { textContent: title }), sub && el('p', { className: 'muted', textContent: sub })),
     actions.length > 0 && el('div', { className: 'actions' }, ...actions),
+  );
+
+/** A circle that fills up, with the percentage in the middle. */
+function ring(label) {
+  const circle = (name) => svg('circle', { class: name, cx: 50, cy: 50, r: 43, pathLength: 100 });
+  const value = circle('value');
+  const text = el('strong');
+  const node = el(
+    'div',
+    { className: 'ring', role: 'progressbar', 'aria-label': label, 'aria-valuemin': '0', 'aria-valuemax': '100' },
+    svg('svg', { viewBox: '0 0 100 100', 'aria-hidden': 'true' }, circle('track'), value),
+    text,
+  );
+  return {
+    node,
+    set(done, total) {
+      const percent = total ? Math.min(100, Math.floor((done / total) * 100)) : 0;
+      value.setAttribute('stroke-dasharray', `${percent} 100`);
+      value.classList.toggle('none', !percent); // round ends would leave a dot
+      text.textContent = `${percent}%`;
+      node.setAttribute('aria-valuenow', percent);
+    },
+  };
+}
+/** What a running clone is doing now. */
+const stepText = ({ options, progress: p }) =>
+  ({
+    crawling: `Visiting pages, ${p.done} of ${p.total}`,
+    building: `Building ${options.save === 'pages' ? 'pages' : 'templates'}, ${p.done} of ${p.total}`,
+    checking: `Running scripts, ${p.done} of ${p.total}`,
+    capturing: `Taking screenshots, ${p.done} of ${p.total}`,
+    done: 'Finishing',
+  })[p.phase];
+const siteCard = (s) =>
+  el(
+    'a',
+    { className: 'site', href: siteLink(s.name) },
+    thumb(s.name, s.thumbnail, s.createdAt),
+    el(
+      'div',
+      {},
+      el('h3', { textContent: s.title }),
+      s.title !== s.name && el('p', { className: 'muted', textContent: new URL(s.source).host }),
+      el('p', {
+        className: 'muted',
+        textContent: `${s.save === 'pages' ? '' : `${plural(s.templates, 'template')} from `}${plural(s.stats.pages, 'page')}, ${size(s.stats.bytes)}`,
+      }),
+      el('p', { className: 'muted', textContent: when(s.createdAt) }),
+    ),
   );
 
 /** A labelled input for one setting, with read() for its value and mark() to flag a change. */
@@ -402,6 +463,155 @@ const setting = (key) => SETTINGS.flatMap(([, fields]) => fields).find((f) => f[
 const read = (fields) => Object.fromEntries(fields.map((f) => [f.key, f.read()]));
 
 const views = {
+  home() {
+    const address = el('input', {
+      className: 'address',
+      placeholder: 'example.com',
+      'aria-label': 'Site address',
+      required: true,
+      autocomplete: 'off',
+      autocapitalize: 'off',
+      spellcheck: false,
+    });
+    const quick = el(
+      'form',
+      { className: 'panel quick' },
+      el('h2', { textContent: 'Clone a website' }),
+      el(
+        'div',
+        { className: 'ask' },
+        address,
+        el('button', { className: 'button primary square', 'aria-label': 'Continue', title: 'Continue' }, icon('arrow')),
+      ),
+      el('p', { className: 'muted', textContent: 'You can name it and choose what to save on the next page.' }),
+    );
+    quick.onsubmit = (event) => {
+      event.preventDefault();
+      if (address.value.trim()) location.hash = `#/new/${encodeURIComponent(address.value.trim())}/start`;
+    };
+
+    const progress = ring('Progress of the current clone');
+    const now = {
+      title: el('h2'),
+      name: el('p', { className: 'strong' }),
+      detail: el('p', { className: 'muted' }),
+      action: el('a', { className: 'button' }),
+    };
+    const current = el(
+      'section',
+      { className: 'panel tile now' },
+      now.title,
+      el('div', { className: 'dial' }, progress.node, el('div', {}, now.name, now.detail)),
+      now.action,
+    );
+    const drawNow = () => {
+      const running = state.jobs.filter((j) => j.status === 'running');
+      const job = running[0];
+      const stopped = state.unfinished[0];
+      const set = (title, name, detail, action, href, primary) => {
+        now.title.textContent = title;
+        now.name.textContent = name;
+        now.detail.textContent = detail;
+        now.action.textContent = action;
+        now.action.href = href;
+        now.action.className = `button${primary ? ' primary' : ''}`;
+      };
+      progress.node.hidden = !job && !stopped;
+      current.hidden = !job && !stopped && !state.sites.length; // the box above says it all
+      if (job) {
+        const left = job.progress.secondsLeft;
+        progress.set(job.progress.done, job.progress.total);
+        set(
+          running.length > 1 ? `${running.length} clones running` : 'Running now',
+          job.options.name || job.url,
+          `${stepText(job)}${left === null ? '' : `. About ${duration(left)} left in this step`}`,
+          'View progress',
+          '#/runs',
+          true,
+        );
+      } else if (stopped) {
+        progress.set(stopped.pages, stopped.pages + stopped.left);
+        set(
+          'Stopped before the end',
+          stopped.options.name || stopped.name,
+          `${plural(stopped.pages, 'page')} saved${stopped.left ? `, ${stopped.left} left` : ''}`,
+          'Resume',
+          resumeLink(stopped),
+          true,
+        );
+      } else {
+        const last = state.sites.reduce((a, b) => (a && a.createdAt > b.createdAt ? a : b), undefined);
+        set(
+          'Nothing running',
+          'Ready for the next site',
+          last ? `Last clone: ${last.title}, ${when(last.createdAt)}` : '',
+          'New clone',
+          '#/new',
+        );
+      }
+    };
+
+    const totals = el('section', { className: 'panel tile' });
+    const space = el('section', { className: 'panel tile' });
+    const recent = el('div', { className: 'sites' });
+    const recentHead = el(
+      'div',
+      { className: 'head' },
+      el('h2', { textContent: 'Recent sites' }),
+      el('a', { href: '#/sites', textContent: 'All sites' }),
+    );
+    let last;
+    update = () => {
+      drawNow();
+      const key = JSON.stringify(state.sites);
+      if (key === last) return;
+      last = key;
+      const { sites } = state;
+      totals.hidden = recent.hidden = recentHead.hidden = !sites.length;
+      space.hidden = sites.length < 2;
+      const sum = (key) => sites.reduce((total, s) => total + s.stats[key], 0);
+      const stat = (name, label, value) =>
+        el('div', { className: 'stat' }, icon(name), el('dt', { textContent: label }), el('dd', { textContent: value }));
+      totals.replaceChildren(
+        el('h2', { textContent: 'Your library' }),
+        el(
+          'dl',
+          { className: 'stats' },
+          stat('sites', 'Sites', sites.length.toLocaleString()),
+          stat('pages', 'Pages', sum('pages').toLocaleString()),
+          stat('disk', 'Size', size(sum('bytes'))),
+        ),
+      );
+      const largest = [...sites].sort((a, b) => b.stats.bytes - a.stats.bytes);
+      const rows = largest.slice(0, 4).map((s) => [s.title, s.stats.bytes, siteLink(s.name)]);
+      const others = largest.slice(4);
+      if (others.length) rows.push([plural(others.length, 'other site'), others.reduce((n, s) => n + s.stats.bytes, 0), '#/sites']);
+      const most = Math.max(...rows.map(([, bytes]) => bytes), 1);
+      space.replaceChildren(
+        el('h2', { textContent: 'Space used' }),
+        el(
+          'ul',
+          { className: 'bars' },
+          ...rows.map(([title, bytes, href]) => {
+            const bar = el('span', { className: 'bar' });
+            bar.style.width = `${Math.max(1, (bytes / most) * 100)}%`;
+            return el('li', {}, el('a', { href, textContent: title, title }), el('span', { textContent: size(bytes) }), bar);
+          }),
+        ),
+      );
+      const newest = [...sites].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      recent.replaceChildren(...newest.slice(0, 4).map(siteCard));
+    };
+    return [
+      'Home',
+      heading('Home', `Clones are saved in ${info.out}`),
+      quick,
+      el('div', { className: 'tiles' }, current, totals, space),
+      recentHead,
+      recent,
+    ];
+  },
+
   sites() {
     const list = el('div');
     const stopped = el('div', { className: 'stack' });
@@ -447,24 +657,7 @@ const views = {
       list.className = state.sites.length ? 'sites' : 'panel empty';
       list.replaceChildren(
         ...(state.sites.length
-          ? state.sites.map((s) =>
-              el(
-                'a',
-                { className: 'site', href: siteLink(s.name) },
-                thumb(s.name, s.thumbnail, s.createdAt),
-                el(
-                  'div',
-                  {},
-                  el('h3', { textContent: s.title }),
-                  s.title !== s.name && el('p', { className: 'muted', textContent: new URL(s.source).host }),
-                  el('p', {
-                    className: 'muted',
-                    textContent: `${s.save === 'pages' ? '' : `${plural(s.templates, 'template')} from `}${plural(s.stats.pages, 'page')}, ${size(s.stats.bytes)}`,
-                  }),
-                  el('p', { className: 'muted', textContent: when(s.createdAt) }),
-                ),
-              ),
-            )
+          ? state.sites.map(siteCard)
           : [
               el('h2', { textContent: 'No sites yet' }),
               el('p', { className: 'muted', textContent: 'Clone a site and its templates will appear here.' }),
@@ -475,12 +668,13 @@ const views = {
     return ['Sites', heading('Sites', info.out), stopped, list];
   },
 
-  /** `from` and `id` name an earlier clone or run whose settings are reused. */
+  /** `from` and `id` name an earlier clone or run whose settings are reused; `start` means the address was typed on Home. */
   async new(url = '', from = '', id = '') {
     let earlier;
     if (from === 'site') earlier = (await api(`sites/${encodeURIComponent(id)}`)).manifest;
     if (from === 'run') earlier = state.jobs.find((j) => j.id === id);
     if (from === 'unfinished') earlier = state.unfinished.find((u) => u.name === id);
+    const again = Boolean(url) && from !== 'start';
     const reused = earlier?.options;
     const missing = earlier?.access ?? [];
     // An older clone may lack newer settings; those had the built-in behavior.
@@ -505,7 +699,7 @@ const views = {
       'aria-describedby': 'name-hint',
     });
     const projectHint = el('span', { className: 'muted', id: 'name-hint' });
-    const force = el('input', { type: 'checkbox', id: 'force', checked: Boolean(url) });
+    const force = el('input', { type: 'checkbox', id: 'force', checked: again });
     const forceText = el('span', { className: 'muted' });
     const forceRow = el(
       'div',
@@ -590,7 +784,7 @@ const views = {
       const clone = state.sites.find((site) => site.name === folder());
       resumeRow.hidden = !run;
       if (run) resumeText.textContent = `${plural(run.pages, 'page')} already saved will not be downloaded again.`;
-      forceRow.hidden = !clone && !run && !url;
+      forceRow.hidden = !clone && !run && !again;
       forceText.textContent = clone
         ? `You cloned ${clone.title} on ${when(clone.createdAt)}. Any edits you made to it are lost.`
         : run
@@ -662,7 +856,7 @@ const views = {
         button.disabled = false;
       }
     };
-    queueMicrotask(() => address.focus());
+    setTimeout(() => (from === 'start' ? project : address).focus()); // once it is on the page
     const source = {
       site: `Using the settings from the last clone of ${reused?.name || id}.`,
       run: 'Using the settings from that run.',
@@ -687,7 +881,7 @@ const views = {
         skipped: el('div', { hidden: true }),
         main: el('dl', { className: 'facts main' }),
         facts: el('dl', { className: 'facts' }),
-        bar: el('progress', { 'aria-label': `Progress for ${job.url}` }),
+        ring: ring(`Progress for ${job.url}`),
         log: el('pre', { className: 'log', tabIndex: 0 }),
         actions: el('div', { className: 'actions' }),
         last: '',
@@ -697,10 +891,11 @@ const views = {
         { className: 'panel' },
         el(
           'div',
-          { className: 'head' },
+          { className: 'head run' },
+          n.ring.node,
           el(
             'div',
-            {},
+            { className: 'grow' },
             el('h2', { textContent: job.options.name || job.url }),
             job.options.name && el('p', { className: 'muted', textContent: job.url }),
             n.status,
@@ -708,7 +903,6 @@ const views = {
           ),
           n.actions,
         ),
-        n.bar,
         n.notice,
         n.skipped,
         n.main,
@@ -759,13 +953,7 @@ const views = {
       );
       n.detail.textContent =
         job.status === 'running'
-          ? {
-              crawling: `Visiting pages, ${p.done} of ${p.total}`,
-              building: `Building ${job.options.save === 'pages' ? 'pages' : 'templates'}, ${p.done} of ${p.total}`,
-              checking: `Running scripts, ${p.done} of ${p.total}`,
-              capturing: `Taking screenshots, ${p.done} of ${p.total}`,
-              done: 'Finishing',
-            }[p.phase]
+          ? stepText(job)
           : job.status === 'done'
             ? when(job.finishedAt)
             : job.status === 'failed'
@@ -773,9 +961,8 @@ const views = {
               : stoppedRun
                 ? `${plural(stoppedRun.pages, 'page')} kept. You can resume this run.`
                 : 'Nothing was saved.';
-      n.bar.hidden = job.status !== 'running';
-      n.bar.max = p.total || 1;
-      n.bar.value = p.done;
+      n.ring.node.hidden = !running;
+      n.ring.set(p.done, p.total);
       const actions = `${job.status} ${stoppedRun ? resumeLink(stoppedRun) : ''}`;
       if (n.last !== actions) {
         n.last = actions;
@@ -1041,8 +1228,8 @@ const views = {
 let navigation = 0;
 async function route() {
   const turn = ++navigation;
-  const [view = 'sites', ...args] = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
-  const name = view === 'sites' && args.length ? 'site' : Object.hasOwn(views, view) && view !== 'site' ? view : 'sites';
+  const [view = 'home', ...args] = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+  const name = view === 'sites' && args.length ? 'site' : Object.hasOwn(views, view) && view !== 'site' ? view : 'home';
   update = () => {};
   let content;
   try {

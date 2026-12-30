@@ -1,9 +1,28 @@
 import { pathToFileURL } from 'node:url';
 import { type CheerioAPI, load, loadBuffer } from 'cheerio';
-import type { Browser, BrowserContext, Page, Route } from 'playwright';
+import type { Browser, BrowserContext, LaunchOptions, Page, Route } from 'playwright';
 import type { ProxyAgent } from 'undici';
 import { type Access, addAccess, basic, isPrivate, isTrusted } from './access.ts';
 import type { Options } from './config.ts';
+
+/** What to do when no browser can be started. The desktop app says something else. */
+export const BROWSER = { hint: 'Could not start a browser. Run: npx playwright install chromium' };
+
+/** Starts Playwright's own Chromium, or else an installed Chrome or Edge. */
+async function launchAny(options: LaunchOptions = {}): Promise<Browser> {
+  const { chromium } = await import('playwright');
+  return chromium
+    .launch(options)
+    .catch(() => chromium.launch({ ...options, channel: 'chrome' }))
+    .catch(() => chromium.launch({ ...options, channel: 'msedge' }));
+}
+
+/** Whether a browser can be started, found out by starting one. */
+export async function hasBrowser(): Promise<boolean> {
+  const browser = await launchAny().catch(() => null);
+  await browser?.close();
+  return browser !== null;
+}
 
 const PAGE_TYPES = 'text/html,application/xhtml+xml';
 
@@ -282,11 +301,9 @@ export class Fetcher {
   }
 
   private async launch(): Promise<BrowserContext | null> {
-    const { chromium } = await import('playwright');
-    // Falls back to an installed Chrome when Playwright's own Chromium is missing.
     const { proxyUsername: username, proxyPassword: password } = this.access;
     const proxy = this.options.proxy ? { proxy: { server: this.options.proxy, ...(username ? { username, password } : {}) } } : {};
-    this.browser = chromium.launch(proxy).catch(() => chromium.launch({ ...proxy, channel: 'chrome' }));
+    this.browser = launchAny(proxy);
     try {
       const browser = await this.browser;
       const { language } = this.options;
@@ -307,9 +324,8 @@ export class Fetcher {
       }
       return context;
     } catch {
-      const hint = 'Could not start a browser. Run: npx playwright install chromium';
-      if (this.options.render === 'browser') throw new Error(hint);
-      this.warn(`${hint}. Pages that need JavaScript will be incomplete.`);
+      if (this.options.render === 'browser') throw new Error(BROWSER.hint);
+      this.warn(`${BROWSER.hint}. Pages that need JavaScript will be incomplete.`);
       return null;
     }
   }
