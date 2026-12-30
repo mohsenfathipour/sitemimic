@@ -1,4 +1,5 @@
-import { loadBuffer, load, type CheerioAPI } from 'cheerio';
+import { pathToFileURL } from 'node:url';
+import { type CheerioAPI, load, loadBuffer } from 'cheerio';
 import type { Browser, BrowserContext } from 'playwright';
 import type { Options } from './config.ts';
 
@@ -90,6 +91,32 @@ export class Fetcher {
 
   async close(): Promise<void> {
     await (await this.browser?.catch(() => null))?.close();
+  }
+
+  /** Screenshots local HTML files with the network off. Skipped when there is no browser. */
+  async screenshots(files: { from: string; to: string }[], onDone: () => void): Promise<void> {
+    await this.getContext().catch(() => null);
+    const browser = await this.browser?.catch(() => null);
+    if (!browser || !files.length) return;
+    const context = await browser.newContext({ offline: true, viewport: { width: 1280, height: 800 }, deviceScaleFactor: 0.5 });
+    const queue = [...files];
+    const worker = async () => {
+      for (let file = queue.shift(); file; file = queue.shift()) {
+        this.signal.throwIfAborted();
+        const page = await context.newPage();
+        try {
+          await page.goto(pathToFileURL(file.from).href, { waitUntil: 'load', timeout: 10_000 });
+          await page.screenshot({ path: file.to, type: 'jpeg', quality: 75, timeout: 10_000 });
+        } catch {
+          this.signal.throwIfAborted(); // a missing thumbnail is not worth failing the run
+        } finally {
+          await page.close().catch(() => {});
+        }
+        onDone();
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    await context.close();
   }
 
   private getContext(): Promise<BrowserContext | null> {

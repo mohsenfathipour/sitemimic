@@ -1,11 +1,12 @@
 import type { CheerioAPI } from 'cheerio';
-import { cleanPath } from './url.ts';
+import { cleanPath, sectionOf } from './url.ts';
 
 /** Structural features of a page, each with a weight. */
 export type Fingerprint = Map<string, number>;
 
 const SKIP = new Set(['script', 'style', 'noscript', 'template', 'link', 'meta', 'br']);
-const STATE_CLASS = /^(active|current.*|open|closed|selected|hidden|visible|show|js|no-js|lazy.*|loaded|(is|has)-.*|category-.*|tag-.*|.*\d{2,}.*)$/i;
+const STATE_CLASS =
+  /^(active|current.*|open|closed|selected|hidden|visible|show|js|no-js|lazy.*|loaded|(is|has)-.*|category-.*|tag-.*|.*\d{2,}.*)$/i;
 const CHROME = /^(site-|page-|main-|global-)?(header|footer|nav|navbar|navigation|menu)$/i;
 
 /**
@@ -15,8 +16,7 @@ const CHROME = /^(site-|page-|main-|global-)?(header|footer|nav|navbar|navigatio
  */
 export function fingerprint($: CheerioAPI): Fingerprint {
   const features: Fingerprint = new Map();
-  const classes = (el: any): string[] =>
-    (el.attribs?.class ?? '').split(/\s+/).filter((c: string) => c && !STATE_CLASS.test(c));
+  const classes = (el: any): string[] => (el.attribs?.class ?? '').split(/\s+/).filter((c: string) => c && !STATE_CLASS.test(c));
 
   const walk = (el: any, parent: string, grand: string, inContent: boolean) => {
     const tag: string = el.name;
@@ -62,7 +62,7 @@ export interface Layout<T> {
 }
 
 /** Groups pages by layout. The first page is the home page and always stands alone. */
-export function groupLayouts<T extends { fingerprint: Fingerprint }>(pages: T[], threshold: number): Layout<T>[] {
+export function groupLayouts<T extends { url: string; fingerprint: Fingerprint }>(pages: T[], threshold: number): Layout<T>[] {
   const [home, ...rest] = pages;
   if (!home) return [];
   const groups: T[][] = [];
@@ -79,10 +79,28 @@ export function groupLayouts<T extends { fingerprint: Fingerprint }>(pages: T[],
     if (best) best.push(page);
     else groups.push([page]);
   }
-  return [
-    { representative: home, members: [home] },
-    ...groups.map((members) => ({ representative: mostTypical(members), members })),
-  ];
+  adoptStrays(groups, threshold - 0.15);
+  return [{ representative: home, members: [home] }, ...groups.map((members) => ({ representative: mostTypical(members), members }))];
+}
+
+/**
+ * A lone page that sits beside a group in the URL tree (/shop/x next to /shop/y) is
+ * probably the same layout with a block missing, so it needs less similarity to join.
+ */
+function adoptStrays<T extends { url: string; fingerprint: Fingerprint }>(groups: T[][], threshold: number): void {
+  for (const stray of groups.filter((g) => g.length === 1)) {
+    const page = stray[0]!;
+    const section = sectionOf(page.url);
+    if (!section.includes('/')) continue; // top-level pages are not siblings in any useful sense
+    const match = groups
+      .filter((g) => g !== stray && g.length > 1 && g.some((m) => sectionOf(m.url) === section))
+      .map((group) => ({ group, score: averageSimilarity(page, group) }))
+      .sort((a, b) => b.score - a.score)[0];
+    if (match && match.score >= threshold) {
+      match.group.push(page);
+      groups.splice(groups.indexOf(stray), 1);
+    }
+  }
 }
 
 // Large groups are sampled so grouping stays fast on big crawls.
@@ -112,15 +130,35 @@ const slug = (s: string) => {
   try {
     text = decodeURIComponent(s);
   } catch {}
-  return text.toLowerCase().replace(/\.[a-z]+$/, '').replace(/[^a-z\d]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50);
+  return text
+    .toLowerCase()
+    .replace(/\.[a-z]+$/, '')
+    .replace(/[^a-z\d]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 50);
 };
 const segments = (href: string) => cleanPath(new URL(href)).split('/').filter(Boolean);
 /** The last segment that says something: "page" for /blog/page/2. */
 const lastWord = (path: string[]) => path.findLast((s) => !/^\d+$/.test(s)) ?? '';
 
-/** Picks file names such as home, blog-list, blog-post, page. */
-export function nameLayouts(layouts: Layout<{ url: string; isArticle: boolean }>[]): string[] {
-  const all = layouts.flatMap((l) => l.members.map((m) => segments(m.url)));
+type Named = { url: string; kind: PageKind };
+export type PageKind = 'article' | 'product' | 'other';
+
+/** What the page says it is, from Open Graph or schema.org data. */
+export function pageKind($: CheerioAPI): PageKind {
+  const og = $('meta[property="og:type"]').attr('content') ?? '';
+  const data = $('script[type="application/ld+json"]').text();
+  if (/product/i.test(og) || $('[itemtype$="schema.org/Product"]').length === 1 || /"@type"\s*:\s*"Product"/.test(data)) return 'product';
+  if (/^article$/i.test(og) || /"@type"\s*:\s*"(BlogPosting|NewsArticle|Article)"/.test(data)) return 'article';
+  return 'other';
+}
+
+/**
+ * Picks file names such as home, blog-list, blog-post, page. `known` holds every URL
+ * seen on the site, visited or not, which shows whether a page has siblings.
+ */
+export function nameLayouts(layouts: Layout<Named>[], known: string[] = []): string[] {
+  const all = [...layouts.flatMap((l) => l.members.map((m) => m.url)), ...known].map(segments);
   const used = new Set<string>();
   return layouts.map(({ members, representative }, i) => {
     const name = i === 0 ? 'home' : baseName(members, representative, all);
@@ -131,25 +169,31 @@ export function nameLayouts(layouts: Layout<{ url: string; isArticle: boolean }>
   });
 }
 
-function baseName(
-  members: { url: string; isArticle: boolean }[],
-  representative: { url: string; isArticle: boolean },
-  all: string[][],
-): string {
+function baseName(members: Named[], representative: Named, all: string[][]): string {
   const paths = members.map((m) => segments(m.url));
   const isListing = (p: string[]) => p.length > 0 && all.some((o) => o.length > p.length && p.every((s, i) => o[i] === s));
 
+  const mostly = (kind: PageKind) => members.filter((m) => m.kind === kind).length > members.length / 2;
+
+  if (mostly('product')) return 'product';
   if (members.length > 1) {
     // Named after the deepest folder that every member sits in.
     const parents = paths.map((p) => p.slice(0, -1));
-    const shared = parents[0]!.filter((s, i) => parents.every((p) => p.slice(0, i + 1).join('/') === parents[0]!.slice(0, i + 1).join('/')));
+    const shared = parents[0]!.filter((_, i) =>
+      parents.every((p) => p.slice(0, i + 1).join('/') === parents[0]!.slice(0, i + 1).join('/')),
+    );
     const section = slug(lastWord(shared));
     if (section) return `${section}-${shared.some((s) => ARTICLES.test(s)) ? 'post' : 'detail'}`;
-    if (members.filter((m) => m.isArticle).length > members.length / 2) return 'post';
+    if (mostly('article')) return 'post';
     if (paths.every(isListing)) return 'list';
     return 'page';
   }
   const own = segments(representative.url);
   const name = slug(lastWord(own)) || 'page';
+  if (/^\d+$/.test(own.at(-1) ?? '') && own.at(-2) === 'page') return own.length > 2 ? `${slug(lastWord(own.slice(0, -2)))}-page` : 'page';
+  const parent = own.slice(0, -1);
+  const siblings = new Set(all.filter((o) => o.length === own.length && parent.every((s, i) => o[i] === s)).map((o) => o.at(-1)));
+  const section = slug(lastWord(parent));
+  if (section && siblings.size > 2 && !isListing(own)) return `${section}-${parent.some((s) => ARTICLES.test(s)) ? 'post' : 'detail'}`;
   return isListing(own) ? `${name}-list` : name;
 }

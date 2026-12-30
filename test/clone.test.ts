@@ -9,36 +9,61 @@ import { load } from 'cheerio';
 import { DEFAULTS, type Options } from '../src/config.ts';
 import { mimic } from '../src/engine.ts';
 
-const shell = (cls: string, body: string) => `<!doctype html><html><head><title>${cls}</title>
+const shell = (
+  cls: string,
+  body: string,
+) => `<!doctype html><!--[if IE 8]><html class="ie"><![endif]--><!--[if gt IE 8]><!--><html><!--<![endif]--><head><!-- keep --><title>${cls}</title>
 <link rel="stylesheet" href="/css/main.css"><script async src="https://www.googletagmanager.com/gtag/js?id=G-1"></script>
 <script>window.dataLayer=window.dataLayer||[];gtag('js',new Date())</script><script src="/app.js"></script></head>
 <body class="${cls}"><header class="site-header"><nav><a href="/">Home</a><a href="/about/">About</a><a href="/blog/">Blog</a></nav></header>
 ${body}<footer>f</footer></body></html>`;
-const post = (n: number) => shell('single', `<article class="post"><h1 class="post-title">Post ${n}</h1><div class="post-body">${'<p>Text</p>'.repeat(n % 4 + 1)}${n % 3 ? '<ul><li>x</li></ul>' : ''}</div><aside class="author-box">A</aside></article>`);
+const post = (n: number) =>
+  shell(
+    'single',
+    `<article class="post"><h1 class="post-title">Post ${n}</h1><div class="post-body">${'<p>Text</p>'.repeat((n % 4) + 1)}${n % 3 ? '<ul><li>x</li></ul>' : ''}</div><aside class="author-box">A</aside></article>`,
+  );
 
 const requests: string[] = [];
 const files: Record<string, [type: string, body: string]> = {
-  '/': ['text/html', shell('home', `<section class="hero" style="background:url('/img/hero.png')"><h1 class="hero-title">Welcome</h1></section>
+  '/': [
+    'text/html',
+    shell(
+      'home',
+      `<section class="hero" style="background:url('/img/hero.png')"><h1 class="hero-title">Welcome</h1></section>
     <img src="/img/a.png" srcset="/img/a.png 1x, /img/b.png 2x"><a href="/blog/post-1?utm_source=x#c">Read</a><a href="https://other.test/">Out</a>
-    <a href="/private/x">Private</a><a href="/hidden/never">Broken</a><form action="/subscribe" method="post"></form><img src="/img/missing.png">`)],
+    <a href="/private/x">Private</a><a href="/hidden/never">Broken</a><form action="/subscribe" method="post"></form><img src="/img/missing.png">`,
+    ),
+  ],
   '/about/': ['text/html', shell('page', '<main class="about"><div class="team"><p class="bio">We are.</p></div></main>')],
-  '/blog/': ['text/html', shell('archive', `<main class="posts">${Array.from({ length: 40 }, (_, i) => `<div class="card"><a class="card-link" href="/blog/post-${i}">p</a></div>`).join('')}</main>`)],
+  '/blog/': [
+    'text/html',
+    shell(
+      'archive',
+      `<main class="posts">${Array.from({ length: 40 }, (_, i) => `<div class="card"><a class="card-link" href="/blog/post-${i}">p</a></div>`).join('')}</main>`,
+    ),
+  ],
   '/private/x': ['text/html', shell('secret', 'secret')],
   '/robots.txt': ['text/plain', 'User-agent: *\nDisallow: /private/'],
-  '/css/main.css': ['text/css', '@import "sub/extra.css";\n@font-face{src:url(../fonts/f.woff2?v=1#x)}\n/* url(/img/comment.png) */ .a{background:url(data:image/png;base64,AA==)}'],
+  '/css/main.css': [
+    'text/css',
+    '@import "sub/extra.css";\n@font-face{src:url(../fonts/f.woff2?v=1#x)}\n/* url(/img/comment.png) */ .a{background:url(data:image/png;base64,AA==)}',
+  ],
   '/css/sub/extra.css': ['text/css', '@import url("../main.css"); .b{background:url("../../img/a.png")}'],
   '/fonts/f.woff2': ['font/woff2', 'font'],
   '/img/hero.png': ['image/png', 'hero'],
   '/img/a.png': ['image/png', 'a'],
   '/img/b.png': ['image/png', 'b'],
   '/app.js': ['text/javascript', 'console.log(1)'],
-  '/spa': ['text/html', '<!doctype html><title>spa</title><div id="root"></div><script>document.getElementById("root").innerHTML="<h1 class=x>Rendered by script</h1>"</script>'],
+  '/spa': [
+    'text/html',
+    '<!doctype html><title>spa</title><div id="root"></div><script>document.getElementById("root").innerHTML="<h1 class=x>Rendered by script</h1>"</script>',
+  ],
 };
 
 let server: Server;
 let origin: string;
 let out: string;
-const options = (o: Partial<Options> = {}): Options => ({ ...DEFAULTS, delay: 0, out, ...o });
+const options = (o: Partial<Options> = {}): Options => ({ ...DEFAULTS, delay: 0, thumbnails: false, out, ...o });
 
 before(async () => {
   out = await mkdtemp(path.join(tmpdir(), 'mimic-'));
@@ -73,11 +98,31 @@ test('clones a site into one template per layout', async () => {
   assert.equal($('img').first().attr('srcset'), 'assets/img/a.png 1x, assets/img/b.png 2x');
   assert.match($('.hero').attr('style')!, /url\("assets\/img\/hero\.png"\)/);
   assert.equal($('script').length, 1, 'only the site script survives');
-  assert.deepEqual(manifest.failedAssets.map((a) => new URL(a.url).pathname), ['/img/missing.png']);
+  assert.deepEqual(
+    manifest.failedAssets.map((a) => new URL(a.url).pathname),
+    ['/img/missing.png'],
+  );
+
+  assert.doesNotMatch($.html(), /\[(end)?if/);
+  assert.match($.html(), /<!-- keep -->/);
+
+  // The header and footer are the same everywhere, so they are also saved once.
+  assert.deepEqual(
+    manifest.partials.map((p) => [p.file, p.templates.length]),
+    [
+      ['partials/header.html', 4],
+      ['partials/footer.html', 4],
+    ],
+  );
+  assert.match(await readFile(path.join(dir, 'partials/header.html'), 'utf8'), /href="blog-list\.html"/);
 
   // Posts beyond the page limit still link to the post template.
   const list = load(await readFile(path.join(dir, 'blog-list.html'), 'utf8'));
-  assert.ok(list('.card-link').toArray().every((a) => list(a).attr('href') === 'blog-post.html'));
+  assert.ok(
+    list('.card-link')
+      .toArray()
+      .every((a) => list(a).attr('href') === 'blog-post.html'),
+  );
 
   // Stylesheets that import each other must not hang, and paths must resolve.
   const css = await readFile(path.join(dir, 'assets/css/main.css'), 'utf8');
@@ -113,8 +158,10 @@ test('cancelling leaves nothing behind', async () => {
 });
 
 test('renders pages that need JavaScript in a browser', async () => {
-  const { dir } = await mimic(`${origin}/spa`, options({ out: path.join(out, 'spa'), maxPages: 1 }), false);
+  const { dir, manifest } = await mimic(`${origin}/spa`, options({ out: path.join(out, 'spa'), maxPages: 1, thumbnails: true }), false);
   const $ = load(await readFile(path.join(dir, 'home.html'), 'utf8'));
   assert.equal($('#root h1').text(), 'Rendered by script');
   assert.equal($('script').length, 0);
+  assert.equal(manifest.templates[0]!.thumbnail, '.thumbnails/home.jpg');
+  await access(path.join(dir, '.thumbnails/home.jpg'));
 });

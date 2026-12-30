@@ -1,4 +1,4 @@
-import { load, type CheerioAPI } from 'cheerio';
+import { type CheerioAPI, load } from 'cheerio';
 import type { AssetStore } from './assets.ts';
 import type { Options } from './config.ts';
 import { IMAGE, resolve } from './url.ts';
@@ -25,7 +25,12 @@ function clean($: CheerioAPI, base: string, options: Options, rendered: boolean)
     });
     $('noscript').each((_, el) => {
       const inner = load($(el).html() ?? '');
-      if (inner('iframe, img').toArray().some((x) => isTracker(inner(x).attr('src'), base))) $(el).remove();
+      if (
+        inner('iframe, img')
+          .toArray()
+          .some((x) => isTracker(inner(x).attr('src'), base))
+      )
+        $(el).remove();
     });
     $('[onclick]').each((_, el) => {
       if (TRACKER_CODE.test($(el).attr('onclick')!)) $(el).removeAttr('onclick');
@@ -57,6 +62,14 @@ function clean($: CheerioAPI, base: string, options: Options, rendered: boolean)
       $(el).attr('rel', 'stylesheet').removeAttr('as').removeAttr('onload');
     } else if (!isStyle && !/icon/.test(rel)) $(el).remove();
   });
+  // Conditional comments only ever meant something to Internet Explorer.
+  $.root()
+    .find('*')
+    .addBack()
+    .contents()
+    .each((_, node) => {
+      if (node.type === 'comment' && /^\s*(\[if\s|<!\s*\[endif\])/i.test(node.data)) $(node).remove();
+    });
   $('[integrity], [crossorigin], [nonce]').removeAttr('integrity').removeAttr('crossorigin').removeAttr('nonce');
 }
 

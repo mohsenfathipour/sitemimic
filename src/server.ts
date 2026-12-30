@@ -1,18 +1,36 @@
 import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
 import path from 'node:path';
-import { DEFAULTS, loadConfig, saveConfig, validate } from './config.ts';
-import { mimic, type Manifest, type Progress } from './engine.ts';
+import { DEFAULTS, loadConfig, type Options, RANGES, saveConfig, VERSION, validate } from './config.ts';
+import { mimic, type Progress } from './engine.ts';
+import { deleteSite, getSite, listSites, zipSite } from './sites.ts';
 import { siteDir, startUrls } from './url.ts';
 
-const PANEL_HTML = path.join(import.meta.dirname, '..', 'panel', 'index.html');
+const PANEL_DIR = path.join(import.meta.dirname, '..', 'panel');
+const PANEL_FILES: Record<string, string> = { '/': 'index.html', '/app.css': 'app.css', '/app.js': 'app.js' };
 const MIME: Record<string, string> = {
-  html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8',
-  json: 'application/json', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
-  webp: 'image/webp', avif: 'image/avif', ico: 'image/x-icon', woff2: 'font/woff2', woff: 'font/woff', ttf: 'font/ttf', otf: 'font/otf',
-  mp4: 'video/mp4', webm: 'video/webm', mp3: 'audio/mpeg',
+  html: 'text/html; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  js: 'text/javascript; charset=utf-8',
+  mjs: 'text/javascript; charset=utf-8',
+  json: 'application/json',
+  svg: 'image/svg+xml',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  avif: 'image/avif',
+  ico: 'image/x-icon',
+  woff2: 'font/woff2',
+  woff: 'font/woff',
+  ttf: 'font/ttf',
+  otf: 'font/otf',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mp3: 'audio/mpeg',
 };
 
 interface Job {
@@ -20,6 +38,7 @@ interface Job {
   url: string;
   status: 'running' | 'done' | 'failed' | 'cancelled';
   startedAt: string;
+  finishedAt?: string;
   progress: Progress;
   logs: { level: string; message: string }[];
   error?: string;
@@ -37,7 +56,7 @@ export async function startPanel(port: number): Promise<string> {
   const startJob = async (body: any): Promise<Job> => {
     if (typeof body?.url !== 'string' || !body.url.trim()) throw new BadRequest('Enter a site address');
     let key: string;
-    let overrides;
+    let overrides: Partial<Options>;
     try {
       key = siteDir(new URL(startUrls(body.url)[0]!));
       overrides = validate(body.options ?? {});
@@ -53,7 +72,7 @@ export async function startPanel(port: number): Promise<string> {
       url: body.url.trim(),
       status: 'running',
       startedAt: new Date().toISOString(),
-      progress: { phase: 'crawling', pages: 0, queued: 0, assets: 0 },
+      progress: { phase: 'crawling', done: 0, total: 0, pages: 0, assets: 0 },
       logs: [],
     };
     const abort = new AbortController();
@@ -68,53 +87,52 @@ export async function startPanel(port: number): Promise<string> {
         if (job.logs.length > 300) job.logs.shift();
       },
       progress: (p) => void (job.progress = p),
-    }).then(
-      ({ dir }) => {
-        job.site = path.basename(dir);
-        job.status = 'done';
-      },
-      (e: Error) => {
-        job.status = abort.signal.aborted ? 'cancelled' : 'failed';
-        job.error = e.message;
-      },
-    );
+    })
+      .finally(() => (job.finishedAt = new Date().toISOString()))
+      .then(
+        ({ dir }) => {
+          job.site = path.basename(dir);
+          job.status = 'done';
+        },
+        (e: Error) => {
+          job.status = abort.signal.aborted ? 'cancelled' : 'failed';
+          job.error = e.message;
+        },
+      );
     return job;
   };
 
-  const listSites = async () => {
-    const root = path.resolve((await loadConfig()).out);
-    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
-    const sites = await Promise.all(
-      entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map(async (e) => {
-        try {
-          const m = JSON.parse(await readFile(path.join(root, e.name, 'mimic.json'), 'utf8')) as Manifest;
-          return {
-            name: e.name, dir: path.join(root, e.name), source: m.source, createdAt: m.createdAt, stats: m.stats,
-            failedAssets: m.failedAssets.length,
-            templates: m.templates.map((t) => ({ file: t.file, title: t.title, source: t.source, pages: t.pages.length })),
-          };
-        } catch {
-          return null;
-        }
-      }),
-    );
-    return sites.filter((s) => s !== null).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  };
+  const outRoot = async () => path.resolve((await loadConfig()).out);
+  const summaries = async () =>
+    (await listSites(await outRoot())).map(({ name, manifest: m }) => ({
+      name,
+      source: m.source,
+      createdAt: m.createdAt,
+      stats: m.stats,
+      templates: m.templates.length,
+      problems: m.failedAssets.length + m.failedPages.length,
+      thumbnail: m.templates[0]?.thumbnail,
+    }));
 
   const panel: RequestListener = async (req, res) => {
     const { pathname } = new URL(req.url ?? '/', 'http://localhost');
     const route = `${req.method} ${pathname}`;
-    if (route === 'GET /') {
-      res.setHeader('content-security-policy', `default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-src ${previewOrigin}; img-src data:; base-uri 'none'; frame-ancestors 'none'`);
-      return send(res, 200, await readFile(PANEL_HTML), 'text/html; charset=utf-8');
+    const asset = req.method === 'GET' ? PANEL_FILES[pathname] : undefined;
+    if (asset) {
+      res.setHeader(
+        'content-security-policy',
+        `default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-src ${previewOrigin}; img-src 'self' data: ${previewOrigin}; base-uri 'none'; frame-ancestors 'none'`,
+      );
+      return send(res, 200, await readFile(path.join(PANEL_DIR, asset)), MIME[path.extname(asset).slice(1)]!);
     }
     if (route === 'GET /api/state') {
-      return json(res, 200, { jobs: [...jobs.values()].map((j) => j.job).reverse(), sites: await listSites(), previewOrigin });
+      return json(res, 200, { jobs: [...jobs.values()].map((j) => j.job).reverse(), sites: await summaries(), previewOrigin });
     }
-    if (route === 'GET /api/config') return json(res, 200, { config: await loadConfig(), defaults: DEFAULTS });
+    if (route === 'GET /api/config')
+      return json(res, 200, { config: await loadConfig(), defaults: DEFAULTS, ranges: RANGES, version: VERSION, out: await outRoot() });
     if (route === 'PUT /api/config') {
       const body = await readJson(req);
-      let options;
+      let options: Partial<Options>;
       try {
         options = validate(body);
       } catch (e) {
@@ -132,12 +150,28 @@ export async function startPanel(port: number): Promise<string> {
       entry.abort.abort(new Error('Cancelled'));
       return json(res, 200, entry.job);
     }
+    const siteRoute = /^(GET|DELETE) \/api\/sites\/([\w.-]+)(\/zip)?$/.exec(route);
+    if (siteRoute) {
+      const [, method, name, zip] = siteRoute as unknown as [string, string, string, string?];
+      const site = await getSite(await outRoot(), name);
+      if (!site) return json(res, 404, { error: 'No such site' });
+      if (method === 'DELETE' && !zip) {
+        if ([...jobs.values()].some((j) => j.key === name && j.job.status === 'running')) throw new BadRequest(`${name} is being cloned`);
+        await deleteSite(await outRoot(), name);
+        return json(res, 200, {});
+      }
+      if (method === 'GET' && zip) {
+        res.writeHead(200, { 'content-type': 'application/zip', 'content-disposition': `attachment; filename="${name}.zip"` });
+        return zipSite(site, res);
+      }
+      if (method === 'GET') return json(res, 200, site);
+    }
     json(res, 404, { error: 'Not found' });
   };
 
   const preview: RequestListener = async (req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'Read only' });
-    const root = path.resolve((await loadConfig()).out);
+    const root = await outRoot();
     let relative: string;
     try {
       relative = decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname);
@@ -154,7 +188,9 @@ export async function startPanel(port: number): Promise<string> {
       'cache-control': 'no-store',
     });
     if (req.method === 'HEAD') return void res.end();
-    createReadStream(file).on('error', () => res.destroy()).pipe(res);
+    createReadStream(file)
+      .on('error', () => res.destroy())
+      .pipe(res);
   };
 
   await listen(preview, port + 1);

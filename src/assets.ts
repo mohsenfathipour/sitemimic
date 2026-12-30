@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Fetcher } from './fetcher.ts';
+import type { Fetched, Fetcher } from './fetcher.ts';
+import { prettify } from './format.ts';
 import { resolve } from './url.ts';
 
 const FOLDERS: [folder: string, type: RegExp, ext: RegExp][] = [
@@ -12,10 +13,24 @@ const FOLDERS: [folder: string, type: RegExp, ext: RegExp][] = [
   ['media', /^(video|audio)\//, /^(mp[34]|m4[av]|webm|ogg|wav|mov)$/],
 ];
 const EXT_BY_TYPE: Record<string, string> = {
-  'text/css': 'css', 'text/javascript': 'js', 'application/javascript': 'js', 'application/x-javascript': 'js',
-  'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif',
-  'image/svg+xml': 'svg', 'image/x-icon': 'ico', 'image/vnd.microsoft.icon': 'ico',
-  'font/woff2': 'woff2', 'font/woff': 'woff', 'font/ttf': 'ttf', 'font/otf': 'otf', 'video/mp4': 'mp4', 'video/webm': 'webm',
+  'text/css': 'css',
+  'text/javascript': 'js',
+  'application/javascript': 'js',
+  'application/x-javascript': 'js',
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/avif': 'avif',
+  'image/svg+xml': 'svg',
+  'image/x-icon': 'ico',
+  'image/vnd.microsoft.icon': 'ico',
+  'font/woff2': 'woff2',
+  'font/woff': 'woff',
+  'font/ttf': 'ttf',
+  'font/otf': 'otf',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
 };
 
 export interface AssetStats {
@@ -38,13 +53,15 @@ export class AssetStore {
   private root: string;
   private maxBytes: number;
   private concurrency: number;
+  private format: boolean;
   private onSaved: () => void;
 
-  constructor(fetcher: Fetcher, root: string, maxBytes: number, concurrency: number, onSaved: () => void) {
+  constructor(fetcher: Fetcher, root: string, maxBytes: number, concurrency: number, format: boolean, onSaved: () => void) {
     this.fetcher = fetcher;
     this.root = root;
     this.maxBytes = maxBytes;
     this.concurrency = concurrency;
+    this.format = format;
     this.onSaved = onSaved;
   }
 
@@ -66,8 +83,7 @@ export class AssetStore {
 
   /** Rewrites every url() and @import in a stylesheet. */
   async css(text: string, base: string, fromDir = ''): Promise<string> {
-    const pattern =
-      /\/\*[\s\S]*?\*\/|url\(\s*(?:"([^"]*)"|'([^']*)'|([^"')\s][^)\s]*))\s*\)|@import\s+(?:"([^"]*)"|'([^']*)')/gi;
+    const pattern = /\/\*[\s\S]*?\*\/|url\(\s*(?:"([^"]*)"|'([^']*)'|([^"')\s][^)\s]*))\s*\)|@import\s+(?:"([^"]*)"|'([^']*)')/gi;
     const parts = await Promise.all(
       [...text.matchAll(pattern)].map(async (m) => {
         const ref = m.slice(1).find((g) => g !== undefined);
@@ -92,7 +108,7 @@ export class AssetStore {
   }
 
   private async save(url: string): Promise<string | null> {
-    let file;
+    let file: Fetched;
     try {
       await this.acquire();
       try {
@@ -120,7 +136,12 @@ export class AssetStore {
     const duplicate = this.byHash.get(`${folder}:${hash}`);
     if (duplicate) return duplicate;
 
-    const stem = rawName.replace(/\.[a-z\d]{1,5}$/i, '').replace(/[^\w.-]+/g, '-').replace(/^[-.]+/, '').slice(0, 60) || 'file';
+    const stem =
+      rawName
+        .replace(/\.[a-z\d]{1,5}$/i, '')
+        .replace(/[^\w.-]+/g, '-')
+        .replace(/^[-.]+/, '')
+        .slice(0, 60) || 'file';
     const suffix = ext ? `.${ext}` : '';
     let local = `assets/${folder}/${stem}${suffix}`;
     // Compared in lower case because macOS and Windows ignore case.
@@ -131,11 +152,16 @@ export class AssetStore {
     // Written in the background: stylesheets that import each other would
     // otherwise wait on one another forever.
     const { body, url: finalUrl } = file;
-    const task = this.write(local, folder === 'css' ? () => this.css(body.toString('utf8'), finalUrl, `assets/css`) : async () => body)
+    const task = this.write(local, folder === 'css' ? () => this.stylesheet(body.toString('utf8'), finalUrl) : async () => body)
       .catch((e) => void this.errors.push(e))
       .finally(() => this.pending.delete(task));
     this.pending.add(task);
     return local;
+  }
+
+  private async stylesheet(text: string, url: string): Promise<string> {
+    const css = await this.css(text, url, 'assets/css');
+    return this.format ? prettify(css, 'css') : css;
   }
 
   private async write(local: string, content: () => Promise<string | Buffer>): Promise<void> {

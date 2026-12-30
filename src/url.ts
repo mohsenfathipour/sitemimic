@@ -1,5 +1,6 @@
 const TRACKING_PARAM = /^(utm_.*|gclid|fbclid|msclkid|mc_[ce]id|_ga|_gl|igshid|replytocom)$/i;
-const NON_PAGE = /\.(jpe?g|png|gif|webp|avif|svg|ico|bmp|css|m?js|json|xml|rss|atom|txt|pdf|zip|gz|tar|rar|7z|dmg|exe|docx?|xlsx?|pptx?|csv|mp[34]|m4[av]|webm|ogg|wav|mov|avi|woff2?|ttf|otf|eot)$/i;
+const NON_PAGE =
+  /\.(jpe?g|png|gif|webp|avif|svg|ico|bmp|css|m?js|json|xml|rss|atom|txt|pdf|zip|gz|tar|rar|7z|dmg|exe|docx?|xlsx?|pptx?|csv|mp[34]|m4[av]|webm|ogg|wav|mov|avi|woff2?|ttf|otf|eot)$/i;
 export const IMAGE = /\.(jpe?g|png|gif|webp|avif|svg)$/i;
 
 /** Turns what a person types ("example.com") into URLs to try, in order. */
@@ -63,7 +64,10 @@ export function sectionOf(href: string): string {
   const u = new URL(href);
   const path = cleanPath(u);
   if (u.search) return `${bareHost(u.host)}${path}?`;
-  const parts = path.split('/').slice(0, -1).map((p) => (/^\d+$/.test(p) ? '#' : p));
+  const parts = path
+    .split('/')
+    .slice(0, -1)
+    .map((p) => (/^\d+$/.test(p) ? '#' : p));
   return bareHost(u.host) + parts.join('/');
 }
 

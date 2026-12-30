@@ -1,4 +1,5 @@
 import { readFile, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
 export interface Options {
@@ -17,9 +18,15 @@ export interface Options {
   subdomains: boolean;
   respectRobots: boolean;
   stripTrackers: boolean;
+  /** Pretty-print HTML and CSS. */
+  format: boolean;
+  /** Take a screenshot of each template for the panel. */
+  thumbnails: boolean;
   userAgent: string;
   out: string;
 }
+
+export const VERSION: string = createRequire(import.meta.url)('../package.json').version;
 
 export const DEFAULTS: Options = {
   render: 'auto',
@@ -34,11 +41,13 @@ export const DEFAULTS: Options = {
   subdomains: false,
   respectRobots: true,
   stripTrackers: true,
-  userAgent: 'Mozilla/5.0 (compatible; SiteMimic/0.1)',
+  format: true,
+  thumbnails: true,
+  userAgent: 'Mozilla/5.0 (compatible; SiteMimic/1.0)',
   out: 'mimics',
 };
 
-const RANGES: Record<string, [min: number, max: number, integer: boolean]> = {
+export const RANGES: Record<string, [min: number, max: number, integer: boolean]> = {
   maxPages: [1, 2000, true],
   maxDepth: [0, 50, true],
   concurrency: [1, 16, true],

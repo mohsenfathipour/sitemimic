@@ -5,24 +5,32 @@ import { load } from 'cheerio';
 import robotsParserModule from 'robots-parser';
 import { AssetStore } from './assets.ts';
 import type { Options } from './config.ts';
-import { Fetcher, sleep, type FetchedPage } from './fetcher.ts';
-import { fingerprint, groupLayouts, nameLayouts, type Fingerprint } from './layout.ts';
+import { type FetchedPage, Fetcher, sleep } from './fetcher.ts';
+import { prettify } from './format.ts';
+import { type Fingerprint, fingerprint, groupLayouts, nameLayouts, type PageKind, pageKind } from './layout.ts';
+import { extractPartials, type Partial as SharedPart } from './partials.ts';
 import { buildTemplate } from './template.ts';
 import { canonical, looksLikePage, pageKey, resolve, sameSite, sectionOf, siteDir, startUrls } from './url.ts';
 
 // The package is CommonJS and its types do not describe the default export correctly.
-const robotsParser = robotsParserModule as unknown as (url: string, body: string) => {
+const robotsParser = robotsParserModule as unknown as (
+  url: string,
+  body: string,
+) => {
   isAllowed(url: string, ua: string): boolean | undefined;
   getCrawlDelay(ua: string): number | undefined;
   getSitemaps(): string[];
 };
 
+const THUMBNAILS = '.thumbnails';
 export const ROBOTS_AGENT = 'SiteMimic';
 
 export interface Progress {
-  phase: 'crawling' | 'building' | 'done';
+  phase: 'crawling' | 'building' | 'capturing' | 'done';
+  /** Progress within the phase. While crawling, the total grows as links are found. */
+  done: number;
+  total: number;
   pages: number;
-  queued: number;
   assets: number;
 }
 
@@ -36,7 +44,8 @@ export interface Manifest {
   source: string;
   createdAt: string;
   options: Options;
-  templates: { file: string; title: string; source: string; pages: string[] }[];
+  templates: { file: string; title: string; source: string; pages: string[]; thumbnail?: string }[];
+  partials: SharedPart[];
   stats: { pages: number; assets: number; bytes: number };
   failedPages: { url: string; error: string }[];
   failedAssets: { url: string; error: string }[];
@@ -49,12 +58,16 @@ export interface Result {
 
 interface Page extends FetchedPage {
   title: string;
-  isArticle: boolean;
+  kind: PageKind;
   fingerprint: Fingerprint;
   depth: number;
 }
 
-const exists = (p: string) => access(p).then(() => true, () => false);
+const exists = (p: string) =>
+  access(p).then(
+    () => true,
+    () => false,
+  );
 
 /** Refuses to replace anything Site Mimic did not create. */
 async function checkTarget(dir: string, force: boolean): Promise<void> {
@@ -86,27 +99,54 @@ export async function mimic(input: string, options: Options, force: boolean, hoo
     signal.throwIfAborted();
 
     const layouts = groupLayouts(crawl.pages, options.similarity);
-    const names = nameLayouts(layouts);
+    const names = nameLayouts(layouts, crawl.known);
     log(`Found ${layouts.length} layout(s) in ${crawl.pages.length} page(s)`, 'info');
 
     await mkdir(temp, { recursive: true });
+    let done = 0;
     const report = (phase: Progress['phase']) =>
-      hooks.progress?.({ phase, pages: crawl.pages.length, queued: 0, assets: assets.stats.saved });
-    const assets = new AssetStore(fetcher, temp, options.maxAssetMb * 1024 * 1024, options.concurrency * 2, () => report('building'));
+      hooks.progress?.({ phase, done, total: layouts.length, pages: crawl.pages.length, assets: assets.stats.saved });
+    const assets = new AssetStore(fetcher, temp, options.maxAssetMb * 1024 * 1024, options.concurrency * 2, options.format, () =>
+      report('building'),
+    );
     report('building');
 
     const linkFor = createLinker(layouts, names, crawl.aliases, site, options);
     const templates: Manifest['templates'] = [];
+    const built = new Map<string, string>();
     for (const [i, { representative, members }] of layouts.entries()) {
       signal.throwIfAborted();
       const file = `${names[i]}.html`;
-      const html = await buildTemplate(representative, options, assets, linkFor);
-      await writeFile(path.join(temp, file), html);
+      built.set(file, await buildTemplate(representative, options, assets, linkFor));
       templates.push({ file, title: representative.title, source: representative.url, pages: members.map((m) => m.url) });
       log(`${file}: ${members.length} page(s), from ${representative.url}`, 'info');
+      done++;
+      report('building');
+    }
+    const { files: partFiles, partials } = extractPartials(built);
+    if (partials.length) await mkdir(path.join(temp, 'partials'), { recursive: true });
+    for (const [file, html] of [...built, ...partFiles]) {
+      signal.throwIfAborted();
+      await writeFile(path.join(temp, file), options.format ? await prettify(html, 'html') : html);
     }
     await assets.drain();
     signal.throwIfAborted();
+
+    if (options.thumbnails) {
+      done = 0;
+      report('capturing');
+      const shots = path.join(temp, THUMBNAILS);
+      await mkdir(shots, { recursive: true });
+      const thumb = (file: string) => file.replace(/html$/, 'jpg');
+      await fetcher.screenshots(
+        templates.map((t) => ({ from: path.join(temp, t.file), to: path.join(shots, thumb(t.file)) })),
+        () => {
+          done++;
+          report('capturing');
+        },
+      );
+      for (const t of templates) if (await exists(path.join(shots, thumb(t.file)))) t.thumbnail = `${THUMBNAILS}/${thumb(t.file)}`;
+    }
 
     const { saved, bytes, failed } = assets.stats;
     if (failed.length) log(`${failed.length} asset(s) could not be saved and still point to the live site (see mimic.json)`, 'warn');
@@ -115,6 +155,7 @@ export async function mimic(input: string, options: Options, force: boolean, hoo
       createdAt: new Date().toISOString(),
       options,
       templates,
+      partials,
       stats: { pages: crawl.pages.length, assets: saved, bytes },
       failedPages: crawl.failed,
       failedAssets: failed,
@@ -125,6 +166,7 @@ export async function mimic(input: string, options: Options, force: boolean, hoo
     await checkTarget(dir, force);
     await rm(dir, { recursive: true, force: true });
     await rename(temp, dir);
+    done = layouts.length;
     report('done');
     return { dir, manifest };
   } finally {
@@ -148,9 +190,7 @@ async function openHome(candidates: string[], fetcher: Fetcher, signal: AbortSig
   throw new Error(`Could not open ${candidates[0]}: ${(error as Error).message}`);
 }
 
-async function crawlSite(
-  home: FetchedPage, site: URL, options: Options, fetcher: Fetcher, signal: AbortSignal, hooks: Hooks,
-) {
+async function crawlSite(home: FetchedPage, site: URL, options: Options, fetcher: Fetcher, signal: AbortSignal, hooks: Hooks) {
   const log = hooks.log ?? (() => {});
   const pages: Page[] = [];
   const failed: Manifest['failedPages'] = [];
@@ -164,7 +204,10 @@ async function crawlSite(
   let nextSlot = 0;
 
   const text = (url: string) =>
-    fetcher.get(url, 10 * 1024 * 1024).then((r) => (/html/i.test(r.contentType) ? '' : r.body.toString('utf8')), () => '');
+    fetcher.get(url, 10 * 1024 * 1024).then(
+      (r) => (/html/i.test(r.contentType) ? '' : r.body.toString('utf8')),
+      () => '',
+    );
   const robotsUrl = new URL('/robots.txt', site).href;
   const robots = robotsParser(robotsUrl, await text(robotsUrl));
   signal.throwIfAborted();
@@ -174,7 +217,9 @@ async function crawlSite(
     return robots.isAllowed(new URL(new URL(url).pathname + new URL(url).search, site).href, ROBOTS_AGENT) !== false;
   };
   if (!allowed(home.url)) {
-    throw new Error('robots.txt does not allow cloning this site. If you have permission, turn off "respect robots.txt" (--ignore-robots).');
+    throw new Error(
+      'robots.txt does not allow cloning this site. If you have permission, turn off "respect robots.txt" (--ignore-robots).',
+    );
   }
   const delay = options.respectRobots
     ? Math.max(options.delay, Math.min((robots.getCrawlDelay(ROBOTS_AGENT) ?? 0) * 1000, 30_000))
@@ -210,7 +255,7 @@ async function crawlSite(
       ...fetched,
       depth,
       title: $('title').first().text().trim(),
-      isArticle: $('meta[property="og:type"]').attr('content') === 'article',
+      kind: pageKind($),
       fingerprint: fingerprint($),
     };
     pages.push(page);
@@ -222,7 +267,13 @@ async function crawlSite(
       if (url) enqueue(url, depth + 1);
     });
     log(`Fetched ${fetched.url}${fetched.rendered ? ' (browser)' : ''}`, 'info');
-    hooks.progress?.({ phase: 'crawling', pages: pages.length, queued: queue.length, assets: 0 });
+    hooks.progress?.({
+      phase: 'crawling',
+      done: pages.length,
+      total: Math.min(options.maxPages, pages.length + active + queue.length),
+      pages: pages.length,
+      assets: 0,
+    });
   };
 
   /** Takes the next URL from the least-visited section, so 1,000 blog posts cannot crowd out other layouts. */
@@ -283,7 +334,7 @@ async function crawlSite(
   // Parallel fetches finish in any order; sorting makes results repeatable.
   const [first, ...rest] = pages;
   rest.sort((a, b) => a.depth - b.depth || (a.url < b.url ? -1 : 1));
-  return { pages: [first!, ...rest], aliases, failed };
+  return { pages: [first!, ...rest], aliases, failed, known: [...seen].map((key) => `${site.protocol}//${key}`) };
 }
 
 async function readSitemaps(urls: string[], text: (url: string) => Promise<string>): Promise<string[]> {
@@ -303,7 +354,11 @@ async function readSitemaps(urls: string[], text: (url: string) => Promise<strin
  * Returns null for links that leave the site.
  */
 function createLinker(
-  layouts: { members: Page[] }[], names: string[], aliases: Map<string, Page>, site: URL, options: Options,
+  layouts: { members: Page[] }[],
+  names: string[],
+  aliases: Map<string, Page>,
+  site: URL,
+  options: Options,
 ): (url: URL) => string | null {
   const fileOf = new Map<Page, string>();
   const bySection = new Map<string, Map<string, number>>();

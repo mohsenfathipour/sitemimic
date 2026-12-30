@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { load } from 'cheerio';
 import { validate } from '../src/config.ts';
 import { needsJavaScript } from '../src/fetcher.ts';
-import { fingerprint, nameLayouts, similarity } from '../src/layout.ts';
+import { fingerprint, groupLayouts, nameLayouts, similarity } from '../src/layout.ts';
 import { rewriteSrcset } from '../src/template.ts';
 import { pageKey, sectionOf, startUrls } from '../src/url.ts';
 
@@ -30,18 +30,25 @@ test('index files count as their folder', () => {
 
 test('templates are named after their section, not a page number', () => {
   const layout = (...urls: string[]) => {
-    const members = urls.map((u) => ({ url: `https://a.com${u}`, isArticle: false }));
+    const members = urls.map((u) => ({ url: `https://a.com${u}`, kind: 'other' as const }));
     return { representative: members[0]!, members };
   };
   assert.deepEqual(
-    nameLayouts([layout('/'), layout('/blog/2024/a', '/blog/2025/b'), layout('/js/page/2'), layout('/shop/cat/x', '/shop/cat/y'), layout('/a', '/b')]),
-    ['home', 'blog-post', 'page', 'cat-detail', 'page-2'],
+    nameLayouts([
+      layout('/'),
+      layout('/blog/2024/a', '/blog/2025/b'),
+      layout('/js/page/2'),
+      layout('/page/2'),
+      layout('/shop/cat/x', '/shop/cat/y'),
+      layout('/a', '/b'),
+    ]),
+    ['home', 'blog-post', 'js-page', 'page', 'cat-detail', 'page-2'],
   );
 });
 
 test('srcset keeps commas inside URLs', async () => {
   const seen: string[] = [];
-  const out = await rewriteSrcset('/w_1,h_2/a.jpg 1x, /b.jpg 2x', async (u) => (seen.push(u), `L${seen.length}`));
+  const out = await rewriteSrcset('/w_1,h_2/a.jpg 1x, /b.jpg 2x', async (u) => `L${seen.push(u)}`);
   assert.deepEqual(seen, ['/w_1,h_2/a.jpg', '/b.jpg']);
   assert.equal(out, 'L1 1x, L2 2x');
 });
@@ -62,4 +69,20 @@ test('config rejects unknown keys and out-of-range values', () => {
   assert.throws(() => validate({ maxPages: 0 }), /maxPages/);
   assert.throws(() => validate({ maxPages: '5' }), /maxPages/);
   assert.deepEqual(validate({ maxPages: 5 }), { maxPages: 5 });
+});
+
+test('a lone page joins its siblings when it is only missing a block', () => {
+  const page = (url: string, classes: string) => ({
+    url: `https://a.com${url}`,
+    fingerprint: new Map([...classes].map((c) => [c, 1] as const)),
+  });
+  const pages = [
+    page('/', 'z'),
+    page('/shop/a', 'abcdefghij'),
+    page('/shop/b', 'abcdefghij'),
+    page('/shop/c', 'abcdef'),
+    page('/team/d', 'efghij'),
+  ];
+  const groups = groupLayouts(pages, 0.65).map((l) => l.members.map((m) => new URL(m.url).pathname));
+  assert.deepEqual(groups, [['/'], ['/shop/a', '/shop/b', '/shop/c'], ['/team/d']]);
 });

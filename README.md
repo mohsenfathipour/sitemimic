@@ -19,6 +19,8 @@ npm link                          # makes the `mimic` command available
 ```sh
 mimic example.com        # clone into ./mimics/example.com
 mimic panel              # web panel at http://127.0.0.1:4321
+mimic list               # sites you have cloned
+mimic zip example.com    # save a clone as a ZIP file
 mimic --help             # all options
 ```
 
@@ -27,15 +29,18 @@ mimics/example.com/
 ├── home.html
 ├── blog-list.html
 ├── blog-post.html       one stands in for every post
+├── partials/            the header and footer that templates share
 ├── assets/{css,js,img,fonts,media,other}/
 └── mimic.json           which pages each template covers, and anything that failed
 ```
 
 A second clone of the same site is refused unless you pass `--force`, because it would replace your edits.
 
+For scripts, `--json` prints the full result and `--quiet` prints only the output folder. The exit code is 0 on success, 1 on failure and 130 when cancelled.
+
 ## Settings
 
-The panel's **Save as defaults** writes `mimic.config.json` in the current folder. The command line reads the same file, and flags override it.
+The panel's Settings page writes `mimic.config.json` in the current folder. The command line reads the same file, and flags override it.
 
 | Problem | Try |
 | --- | --- |
@@ -47,6 +52,7 @@ The panel's **Save as defaults** writes `mimic.config.json` in the current folde
 
 ## Good to know
 
+- Templates are complete pages. Files in `partials/` are copies for reuse in a CMS or framework, and their paths are relative to the main folder.
 - Links go to the template that stands in for the target page. Unknown targets become `#`, with the original in `data-mimic-href`.
 - Forms are disconnected so a copy never submits to the live site. The original is in `data-mimic-action`.
 - App-style pages (React, Vue, Next.js) are saved as rendered HTML without their scripts.
@@ -57,7 +63,7 @@ The panel's **Save as defaults** writes `mimic.config.json` in the current folde
 ## Develop
 
 ```sh
-npm run dev -- example.com
-npm test
-npm run typecheck
+npm run dev -- example.com   # run from source
+npm run check                # lint, types and tests
+npm run fix                  # apply formatting and safe lint fixes
 ```
