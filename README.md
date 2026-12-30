@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Turn any website into an offline template.</b><br>
-  Save one template per layout or a full copy, from a local web panel or the command line.
+  Save one template per layout or a full copy, from a desktop app, a local web panel or the command line.
 </p>
 
 <p align="center">
@@ -26,11 +26,7 @@ Use it for redesigns, migrations and backups of sites you own or have permission
 
 ### Clone a site from the panel
 
-```bash
-mimic panel
-```
-
-The panel opens in your browser. Enter an address, give the project a name, choose what to save and press **Start clone**.
+Open the [desktop app](#install), or run `mimic panel` to use the same panel in your browser. Enter an address, give the project a name, choose what to save and press **Start clone**.
 
 ![New clone form with a site address, a project name and the choice between Templates and Every page](docs/screenshots/new.png)
 
@@ -72,7 +68,28 @@ Every clone is listed with a thumbnail. Open one to preview its templates at des
 
 ## Install
 
-You need Node.js 22.18 or newer.
+### Desktop app
+
+No terminal or Node.js needed.
+
+| Your computer | Download |
+|---|---|
+| Mac with an Apple chip (M1 or newer) | [Site-Mimic-mac-arm64.dmg](https://github.com/mohsenfathipour/sitemimic/releases/latest/download/Site-Mimic-mac-arm64.dmg) |
+| Mac with an Intel processor | [Site-Mimic-mac-x64.dmg](https://github.com/mohsenfathipour/sitemimic/releases/latest/download/Site-Mimic-mac-x64.dmg) |
+| Windows (64-bit) | [Site-Mimic-win-x64.exe](https://github.com/mohsenfathipour/sitemimic/releases/latest/download/Site-Mimic-win-x64.exe) |
+| Linux | [AppImage](https://github.com/mohsenfathipour/sitemimic/releases/latest/download/Site-Mimic-linux-x86_64.AppImage) or [.deb](https://github.com/mohsenfathipour/sitemimic/releases/latest/download/Site-Mimic-linux-amd64.deb) |
+
+The app is not registered with Apple or Microsoft, so your computer may warn you the first time:
+
+- **Mac:** close the warning, open System Settings > Privacy & Security, and choose **Open Anyway**.
+- **Windows:** choose **More info**, then **Run anyway**.
+- **Linux:** make the AppImage executable, for example with `chmod +x`.
+
+Clones are saved in `Site Mimic` in your Documents folder. Pages that need JavaScript are opened in Google Chrome or Microsoft Edge. If you have neither, choose **Help > Download a Browser**.
+
+### Command line
+
+You need Node.js 22.18 or newer. This also gives you the panel, with `mimic panel`.
 
 ```bash
 git clone https://github.com/mohsenfathipour/sitemimic.git
