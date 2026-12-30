@@ -10,7 +10,7 @@ import { prettify } from './format.ts';
 import { type Fingerprint, fingerprint, groupLayouts, nameLayouts, type PageKind, pageKind } from './layout.ts';
 import { extractPartials, type Partial as SharedPart } from './partials.ts';
 import { buildTemplate } from './template.ts';
-import { canonical, looksLikePage, pageKey, resolve, sameSite, sectionOf, siteDir, startUrls } from './url.ts';
+import { canonical, inScope, looksLikePage, pageKey, resolve, sectionOf, siteDir, startUrls } from './url.ts';
 
 // The package is CommonJS and its types do not describe the default export correctly.
 const robotsParser = robotsParserModule as unknown as (
@@ -94,6 +94,9 @@ export async function mimic(input: string, options: Options, force: boolean, hoo
     const dir = path.join(outRoot, siteDir(site));
     await checkTarget(dir, force);
     log(`Cloning ${site.href}`, 'info');
+    if (!options.wholeSite && site.pathname.lastIndexOf('/') > 0) {
+      log(`Staying inside ${new URL('.', site).pathname}`, 'info');
+    }
 
     const crawl = await crawlSite(home, site, options, fetcher, signal, hooks);
     signal.throwIfAborted();
@@ -227,7 +230,7 @@ async function crawlSite(home: FetchedPage, site: URL, options: Options, fetcher
 
   const enqueue = (url: URL, depth: number) => {
     if (depth > options.maxDepth || queue.length >= 20_000) return;
-    if (!sameSite(url, site, options.subdomains) || !looksLikePage(url)) return;
+    if (!inScope(url, site, options) || !looksLikePage(url)) return;
     const href = canonical(sameScheme(url));
     const key = pageKey(href);
     if (seen.has(key)) return;
@@ -319,7 +322,7 @@ async function crawlSite(home: FetchedPage, site: URL, options: Options, fetcher
         nextSlot = slot + delay;
         if (slot > now) await sleep(slot - now, signal);
         const page = await fetcher.page(url);
-        if (page && sameSite(new URL(page.url), site, options.subdomains)) add(page, url, depth);
+        if (page && inScope(new URL(page.url), site, options)) add(page, url, depth);
       } catch (e) {
         signal.throwIfAborted();
         failed.push({ url, error: (e as Error).message });
@@ -349,9 +352,19 @@ async function readSitemaps(urls: string[], text: (url: string) => Promise<strin
 }
 
 /**
- * Maps a link to the template that stands in for its target. Pages that were not
- * crawled use the template of their siblings, or "#" when that is unknown.
- * Returns null for links that leave the site.
+ * The template nearly all visited pages of a section use, if there is one. A folder
+ * of different designs says nothing about the pages that were not visited.
+ */
+function usualTemplate(counts: Map<string, number> | undefined): string | undefined {
+  if (!counts) return undefined;
+  const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
+  return total < 2 ? undefined : [...counts].find(([, n]) => n / total >= 0.8)?.[0];
+}
+
+/**
+ * Maps a link to the template that stands in for its target. A page that was not
+ * visited uses its siblings' template when they agree on one, and "#" otherwise.
+ * Returns null for links that leave the clone.
  */
 function createLinker(
   layouts: { members: Page[] }[],
@@ -374,11 +387,9 @@ function createLinker(
     }
   });
   return (url) => {
-    if (!sameSite(url, site, options.subdomains) || !looksLikePage(url)) return null;
+    if (!inScope(url, site, options) || !looksLikePage(url)) return null;
     const page = aliases.get(pageKey(url.href));
     if (page) return fileOf.get(page)! + url.hash;
-    const siblings = bySection.get(sectionOf(canonical(url)));
-    const guess = siblings && [...siblings].sort((a, b) => b[1] - a[1])[0]?.[0];
-    return guess ?? '#';
+    return usualTemplate(bySection.get(sectionOf(canonical(url)))) ?? '#';
   };
 }

@@ -78,6 +78,8 @@ Chromium is used for pages that need JavaScript and for thumbnails. If Google Ch
 | `mimic zip <site>` | Save a clone as a ZIP file |
 | `mimic --help` | Show every option |
 
+If the address includes a folder, such as `example.com/docs/`, only pages inside it are visited. End the folder with a slash. Add `--whole-site` to visit everything.
+
 A second clone of the same site is refused unless you add `--force`, because it would replace your edits.
 
 For scripts, `--json` prints the full result and `--quiet` prints only the output folder. The exit code is 0 on success, 1 on failure and 130 when cancelled.
@@ -96,6 +98,7 @@ The panel's Settings page saves to `mimic.config.json` in the current folder. Th
 | `--scripts` | `auto` | `auto`, `keep` or `strip` JavaScript |
 | `--similarity` | `0.65` | How alike pages must be to share a template, from 0.1 to 1 |
 | `--max-asset-mb` | `25` | Largest file to save |
+| `--whole-site` | off | Visit the whole site even when the address is inside a folder |
 | `--ignore-robots` | off | Ignore `robots.txt`. Only for sites you may copy. |
 
 ## Security
@@ -117,7 +120,7 @@ On app-style sites (React, Vue, Next.js), scripts are removed because they usual
 Almost. Files that could not be downloaded keep their live address and are listed in `mimic.json`. Embedded frames such as YouTube need a connection, and files that only JavaScript requests are not saved.
 
 **Why do some links go to `#`?**
-Their page was not visited and no similar page was found. The original address is kept in `data-mimic-href`. Forms are disconnected too, so a copy never submits to the live site.
+Their page was not visited, and the visited pages beside it do not share one layout, so any guess could open the wrong page. Raise `--max-pages` to visit more. The original address is kept in `data-mimic-href`. Forms are disconnected too, so a copy never submits to the live site.
 
 **Does it work on sites that need a login?**
 No. Sites behind a login or bot protection are not supported.

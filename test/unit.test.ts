@@ -5,7 +5,7 @@ import { validate } from '../src/config.ts';
 import { needsJavaScript } from '../src/fetcher.ts';
 import { fingerprint, groupLayouts, nameLayouts, similarity } from '../src/layout.ts';
 import { rewriteSrcset } from '../src/template.ts';
-import { pageKey, sectionOf, startUrls } from '../src/url.ts';
+import { inScope, pageKey, sectionOf, startUrls } from '../src/url.ts';
 
 test('start URLs default to https, then http, and reject other schemes', () => {
   assert.deepEqual(startUrls('example.com'), ['https://example.com/', 'http://example.com/']);
@@ -21,6 +21,21 @@ test('page identity ignores www, trailing slash, fragment and tracking parameter
 
 test('dated URLs share a section', () => {
   assert.equal(sectionOf('https://a.com/2024/01/x'), sectionOf('https://a.com/2025/12/y'));
+});
+
+test('a start address inside a folder limits the clone to that folder', () => {
+  const check = (url: string, site: string, wholeSite = false, subdomains = false) =>
+    inScope(new URL(url), new URL(site), { wholeSite, subdomains });
+  const docs = 'https://a.com/docs/v1/';
+  assert.equal(check('https://www.a.com/docs/v1/x.html', docs), true);
+  assert.equal(check('https://a.com/docs/v1', docs), true);
+  assert.equal(check('https://a.com/docs/v10/x', docs), false);
+  assert.equal(check('https://a.com/blog/', docs), false);
+  assert.equal(check('https://a.com/blog/', docs, true), true);
+  assert.equal(check('https://a.com/docs/v1/b', 'https://a.com/docs/v1/index.html'), true);
+  assert.equal(check('https://a.com/blog/', 'https://a.com/about'), true);
+  assert.equal(check('https://b.a.com/x', docs), false);
+  assert.equal(check('https://b.a.com/x', docs, false, true), true);
 });
 
 test('index files count as their folder', () => {

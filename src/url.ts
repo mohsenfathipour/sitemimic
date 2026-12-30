@@ -57,6 +57,17 @@ export function sameSite(url: URL, site: URL, subdomains: boolean): boolean {
   return a === b || (subdomains && a.endsWith(`.${b}`));
 }
 
+/**
+ * Whether a URL belongs to the clone: on the site and, when the start address was
+ * inside a folder (/docs/v2/), in that folder. Subdomains have no such folder.
+ */
+export function inScope(url: URL, site: URL, options: { subdomains: boolean; wholeSite: boolean }): boolean {
+  if (!sameSite(url, site, options.subdomains)) return false;
+  if (options.wholeSite || bareHost(url.host) !== bareHost(site.host)) return true;
+  const folder = site.pathname.slice(0, site.pathname.lastIndexOf('/') + 1);
+  return `${url.pathname}/`.startsWith(folder);
+}
+
 export const looksLikePage = (url: URL) => !NON_PAGE.test(url.pathname);
 
 /** Groups URLs that are probably siblings: /blog/a and /blog/b are both "/blog". */

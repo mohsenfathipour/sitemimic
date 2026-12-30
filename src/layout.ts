@@ -159,9 +159,11 @@ export function pageKind($: CheerioAPI): PageKind {
  */
 export function nameLayouts(layouts: Layout<Named>[], known: string[] = []): string[] {
   const all = [...layouts.flatMap((l) => l.members.map((m) => m.url)), ...known].map(segments);
+  // A folder whose pages use several layouts: there, "shop-detail" would not say which one.
+  const isMixed = (url: string) => layouts.filter((l, i) => i > 0 && l.members.some((m) => sectionOf(m.url) === sectionOf(url))).length > 1;
   const used = new Set<string>();
   return layouts.map(({ members, representative }, i) => {
-    const name = i === 0 ? 'home' : baseName(members, representative, all);
+    const name = i === 0 ? 'home' : baseName(members, representative, all, isMixed(representative.url));
     let unique = name;
     for (let n = 2; used.has(unique); n++) unique = `${name}-${n}`;
     used.add(unique);
@@ -169,7 +171,7 @@ export function nameLayouts(layouts: Layout<Named>[], known: string[] = []): str
   });
 }
 
-function baseName(members: Named[], representative: Named, all: string[][]): string {
+function baseName(members: Named[], representative: Named, all: string[][], mixed: boolean): string {
   const paths = members.map((m) => segments(m.url));
   const isListing = (p: string[]) => p.length > 0 && all.some((o) => o.length > p.length && p.every((s, i) => o[i] === s));
 
@@ -194,6 +196,7 @@ function baseName(members: Named[], representative: Named, all: string[][]): str
   const parent = own.slice(0, -1);
   const siblings = new Set(all.filter((o) => o.length === own.length && parent.every((s, i) => o[i] === s)).map((o) => o.at(-1)));
   const section = slug(lastWord(parent));
-  if (section && siblings.size > 2 && !isListing(own)) return `${section}-${parent.some((s) => ARTICLES.test(s)) ? 'post' : 'detail'}`;
+  if (section && !mixed && siblings.size > 2 && !isListing(own))
+    return `${section}-${parent.some((s) => ARTICLES.test(s)) ? 'post' : 'detail'}`;
   return isListing(own) ? `${name}-list` : name;
 }

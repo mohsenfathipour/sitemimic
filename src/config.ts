@@ -16,6 +16,8 @@ export interface Options {
   /** 0..1: how alike two pages must be to share a template. */
   similarity: number;
   subdomains: boolean;
+  /** Visit the whole site even when the start address is inside a folder. */
+  wholeSite: boolean;
   respectRobots: boolean;
   stripTrackers: boolean;
   /** Pretty-print HTML and CSS. */
@@ -39,6 +41,7 @@ export const DEFAULTS: Options = {
   maxAssetMb: 25,
   similarity: 0.65,
   subdomains: false,
+  wholeSite: false,
   respectRobots: true,
   stripTrackers: true,
   format: true,

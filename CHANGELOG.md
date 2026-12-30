@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0
+
+### Changed
+- A start address inside a folder (`example.com/docs/`) now visits only that folder. Use `--whole-site` for the old behavior.
+
+### Fixed
+- Links to pages that were not visited no longer open an unrelated template. They use a template only when nearly all visited pages beside them share it, and become `#` otherwise.
+- In a folder of different designs, templates keep their page's own name instead of `folder-detail-2.html`.
+
 ## 1.0.0
 
 ### Added

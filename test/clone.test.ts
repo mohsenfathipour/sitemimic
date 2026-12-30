@@ -53,6 +53,12 @@ const files: Record<string, [type: string, body: string]> = {
   '/img/hero.png': ['image/png', 'hero'],
   '/img/a.png': ['image/png', 'a'],
   '/img/b.png': ['image/png', 'b'],
+  '/theme/v1/': [
+    'text/html',
+    shell('kit', `<a href="one.html">One</a><a href="gone-1.html">Gone</a><a href="list.html">List</a><a href="/about/">Outside</a>`),
+  ],
+  '/theme/v1/one.html': ['text/html', shell('one', '<main class="shop"><div class="deal"><p class="price">1</p></div></main>')],
+  '/theme/v1/list.html': ['text/html', shell('list', '<main class="folio"><ul class="works"><li class="work">1</li></ul></main>')],
   '/app.js': ['text/javascript', 'console.log(1)'],
   '/spa': [
     'text/html',
@@ -164,4 +170,23 @@ test('renders pages that need JavaScript in a browser', async () => {
   assert.equal($('script').length, 0);
   assert.equal(manifest.templates[0]!.thumbnail, '.thumbnails/home.jpg');
   await access(path.join(dir, '.thumbnails/home.jpg'));
+});
+
+test('stays in the starting folder and does not guess between different designs', async () => {
+  requests.length = 0;
+  const { dir, manifest } = await mimic(`${origin}/theme/v1/`, options({ out: path.join(out, 'folder'), render: 'http' }), false);
+  assert.deepEqual(manifest.templates.map((t) => t.file).sort(), ['home.html', 'list.html', 'one.html']);
+  assert.ok(!requests.some((r) => r === '/about/' || r.startsWith('/blog')), 'nothing outside the folder is visited');
+  const $ = load(await readFile(path.join(dir, 'home.html'), 'utf8'));
+  assert.equal($('a:contains("One")').attr('href'), 'one.html');
+  assert.equal($('a:contains("Gone")').attr('href'), '#');
+  assert.equal($('a:contains("Gone")').attr('data-mimic-href'), `${origin}/theme/v1/gone-1.html`);
+  assert.equal($('a:contains("Outside")').attr('href'), `${origin}/about/`);
+
+  const whole = await mimic(
+    `${origin}/theme/v1/`,
+    options({ out: path.join(out, 'whole'), render: 'http', wholeSite: true, maxPages: 12 }),
+    false,
+  );
+  assert.ok(whole.manifest.templates.some((t) => t.source.endsWith('/about/')));
 });

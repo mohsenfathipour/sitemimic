@@ -24,6 +24,7 @@ const SETTINGS = [
       ['userAgent', 'User agent', 'text', ''],
       ['respectRobots', 'Respect robots.txt', 'checkbox', 'Turn off only for sites you may copy.'],
       ['subdomains', 'Include subdomains', 'checkbox', 'Visit blog.example.com as part of example.com.'],
+      ['wholeSite', 'Leave the starting folder', 'checkbox', 'Off: example.com/docs/ visits only pages inside /docs/.'],
     ],
   ],
   [
