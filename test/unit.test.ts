@@ -11,7 +11,7 @@ test('start URLs default to https, then http, and reject other schemes', () => {
   assert.deepEqual(startUrls('example.com'), ['https://example.com/', 'http://example.com/']);
   assert.deepEqual(startUrls('localhost:3000'), ['http://localhost:3000/']);
   assert.throws(() => startUrls('file:///etc/passwd'), /Only http/);
-  assert.throws(() => startUrls('https://u:p@example.com'), /credentials/);
+  assert.throws(() => startUrls('https://u:p@example.com'), /--login/);
 });
 
 test('page identity ignores www, trailing slash, fragment and tracking parameters', () => {

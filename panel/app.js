@@ -41,7 +41,11 @@ const SETTINGS = [
       ['concurrency', 'Parallel requests', 'number', 'Lower is gentler on the site.'],
       ['delay', 'Delay between pages (ms)', 'number', ''],
       ['timeout', 'Timeout (ms)', 'number', ''],
+      ['retries', 'Retries', 'number', 'Extra attempts when the site is busy or the connection drops.'],
+      ['bandwidth', 'Speed limit (KB per second)', 'number', '0 means no limit.'],
       ['userAgent', 'User agent', 'text', ''],
+      ['language', 'Language', 'text', 'Such as fr or fr-FR,fr;q=0.9. Empty lets the site choose.'],
+      ['proxy', 'Proxy', 'text', 'Such as http://proxy.example.com:8080. Empty means none.'],
     ],
   ],
   [
@@ -74,6 +78,16 @@ const SETTINGS = [
 ];
 const BASIC = ['maxPages', 'render']; // always visible on New clone
 const PER_RUN = ['alsoVisit']; // belongs to one site, so it is not a default
+const OPTIONAL = ['language', 'proxy']; // may be left empty
+// Sent with one run and never saved, so these are not settings.
+const ACCESS = [
+  ['username', 'Username', 'text', 'For sites where the browser itself asks for a login.'],
+  ['password', 'Password', 'password', ''],
+  ['cookies', 'Cookies', 'password', 'Such as session=abc; theme=dark.'],
+  ['headers', 'Extra headers', 'list', 'One per line, such as X-Preview: yes.'],
+  ['proxyUsername', 'Proxy username', 'text', ''],
+  ['proxyPassword', 'Proxy password', 'password', ''],
+];
 const DEVICES = { Desktop: 1440, Tablet: 820, Mobile: 390 };
 
 let info; // version, defaults, limits and saved settings
@@ -182,7 +196,16 @@ function settingField([key, label, type, hint], value) {
     input = el('select', { id, ...described }, ...Object.entries(type).map(([v, text]) => el('option', { value: v, textContent: text })));
   } else {
     const [min, max, whole] = info.ranges[key] ?? [];
-    input = el('input', { type, id, required: true, ...described, ...(type === 'number' ? { min, max, step: whole ? 1 : 'any' } : {}) });
+    input = el('input', {
+      type,
+      id,
+      required: !OPTIONAL.includes(key) && !ACCESS.some(([k]) => k === key),
+      ...(ACCESS.some(([k]) => k === key)
+        ? { autocomplete: type === 'password' ? 'new-password' : 'off', spellcheck: false, autocapitalize: 'off' }
+        : {}),
+      ...described,
+      ...(type === 'number' ? { min, max, step: whole ? 1 : 'any' } : {}),
+    });
     if (type === 'number') read = () => input.valueAsNumber;
   }
   input.value = type === 'list' ? value.join('\n') : value;
@@ -232,9 +255,11 @@ const views = {
 
   /** `from` and `id` name an earlier clone or run whose settings are reused. */
   async new(url = '', from = '', id = '') {
-    let reused;
-    if (from === 'site') reused = (await api(`sites/${encodeURIComponent(id)}`)).manifest.options;
-    if (from === 'run') reused = state.jobs.find((j) => j.id === id)?.options;
+    let earlier;
+    if (from === 'site') earlier = (await api(`sites/${encodeURIComponent(id)}`)).manifest;
+    if (from === 'run') earlier = state.jobs.find((j) => j.id === id);
+    const reused = earlier?.options;
+    const missing = earlier?.access ?? [];
     // An older clone may lack newer settings; those had the built-in behavior.
     const start = reused ? { ...info.defaults, ...reused } : info.config;
 
@@ -255,12 +280,22 @@ const views = {
     const count = el('span', { className: 'muted' });
     const groups = el('div', { className: 'groups' });
     const reset = el('button', { className: 'button', type: 'button', textContent: 'Use my saved settings' });
+    const access = ACCESS.map((field) => settingField(field, field[2] === 'list' ? [] : ''));
     const advanced = el(
       'details',
-      { className: 'advanced' },
+      { className: 'advanced', open: missing.length > 0 },
       el('summary', {}, 'Advanced ', count),
       el('p', { className: 'muted', textContent: 'Changes here apply to this run only.' }),
       groups,
+      el(
+        'section',
+        { className: 'access' },
+        el('h2', { textContent: 'Access' }),
+        el('p', { className: 'muted', textContent: 'For private and staging sites. Never saved, and sent only to the site itself.' }),
+        missing.length > 0 &&
+          el('p', { textContent: `Last time this used: ${missing.join(', ')}. The details were not saved, so enter them again.` }),
+        el('div', { className: 'fields' }, ...access.map((f) => f.node)),
+      ),
       el('div', { className: 'actions' }, reset),
     );
     let fields;
@@ -339,7 +374,7 @@ const views = {
       error.textContent = '';
       button.disabled = true;
       try {
-        await api('jobs', 'POST', { url: address.value, force: force.checked, options: read(fields) });
+        await api('jobs', 'POST', { url: address.value, force: force.checked, options: read(fields), access: read(access) });
         await refresh();
         location.hash = '#/runs';
       } catch (e) {

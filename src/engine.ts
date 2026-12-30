@@ -3,6 +3,7 @@ import { access, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path';
 import { load } from 'cheerio';
 import robotsParserModule from 'robots-parser';
+import { type Access, accessKinds, isPrivate, isRisky, NO_ACCESS } from './access.ts';
 import { AssetStore } from './assets.ts';
 import type { Options } from './config.ts';
 import { type FetchedPage, Fetcher, sleep } from './fetcher.ts';
@@ -44,6 +45,8 @@ export interface Manifest {
   source: string;
   createdAt: string;
   options: Options;
+  /** Kinds of access used, such as "login". The details themselves are never saved. */
+  access?: string[];
   templates: { file: string; title: string; source: string; pages: string[]; thumbnail?: string }[];
   partials: SharedPart[];
   stats: { pages: number; assets: number; bytes: number; skipped?: number };
@@ -78,15 +81,22 @@ async function checkTarget(dir: string, force: boolean): Promise<void> {
   if (!force) throw new Error(`${dir} already exists. Turn on overwrite (--force) to replace it, including any edits you made.`);
 }
 
-export async function mimic(input: string, options: Options, force: boolean, hooks: Hooks = {}): Promise<Result> {
+export async function mimic(
+  input: string,
+  options: Options,
+  force: boolean,
+  hooks: Hooks = {},
+  access: Access = NO_ACCESS,
+): Promise<Result> {
   const signal = hooks.signal ?? new AbortController().signal;
   const log = hooks.log ?? (() => {});
-  const candidates = startUrls(input);
+  // Private details are not tried over plain http unless the address asks for it.
+  const candidates = startUrls(input).slice(0, isPrivate(access) ? 1 : undefined);
   const outRoot = path.resolve(options.out);
   // Checked now to fail fast, and again below in case the site redirects elsewhere.
   await checkTarget(path.join(outRoot, siteDir(new URL(candidates[0]!))), force);
 
-  const fetcher = new Fetcher(options, signal, (m) => log(m, 'warn'));
+  const fetcher = new Fetcher(options, access, new URL(candidates[0]!), signal, (m) => log(m, 'warn'));
   const temp = path.join(outRoot, `.tmp-${randomUUID()}`);
   try {
     const home = await openHome(candidates, fetcher, signal);
@@ -98,7 +108,7 @@ export async function mimic(input: string, options: Options, force: boolean, hoo
       log(`Staying inside ${new URL('.', site).pathname}`, 'info');
     }
 
-    const crawl = await crawlSite(home, site, options, fetcher, signal, hooks);
+    const crawl = await crawlSite(home, site, options, isPrivate(access), fetcher, signal, hooks);
     signal.throwIfAborted();
 
     const layouts = groupLayouts(crawl.pages, options.similarity);
@@ -156,6 +166,7 @@ export async function mimic(input: string, options: Options, force: boolean, hoo
       source: site.href,
       createdAt: new Date().toISOString(),
       options,
+      ...(accessKinds(access).length ? { access: accessKinds(access) } : {}),
       templates,
       partials,
       stats: { pages: crawl.pages.length, assets: saved, bytes, skipped },
@@ -192,7 +203,15 @@ async function openHome(candidates: string[], fetcher: Fetcher, signal: AbortSig
   throw new Error(`Could not open ${candidates[0]}: ${(error as Error).message}`);
 }
 
-async function crawlSite(home: FetchedPage, site: URL, options: Options, fetcher: Fetcher, signal: AbortSignal, hooks: Hooks) {
+async function crawlSite(
+  home: FetchedPage,
+  site: URL,
+  options: Options,
+  isLoggedIn: boolean,
+  fetcher: Fetcher,
+  signal: AbortSignal,
+  hooks: Hooks,
+) {
   const log = hooks.log ?? (() => {});
   const pages: Page[] = [];
   const failed: Manifest['failedPages'] = [];
@@ -206,7 +225,7 @@ async function crawlSite(home: FetchedPage, site: URL, options: Options, fetcher
   let nextSlot = 0;
   const deadline = options.maxMinutes ? Date.now() + options.maxMinutes * 60_000 : Infinity;
   const matches = pageFilter(options);
-  const wanted = (url: URL) => inScope(url, site, options) && matches(url);
+  const wanted = (url: URL) => inScope(url, site, options) && matches(url) && !(isLoggedIn && isRisky(url));
 
   const text = (url: string) =>
     fetcher.get(url, 10 * 1024 * 1024).then(

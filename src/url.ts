@@ -17,7 +17,8 @@ export function startUrls(input: string): string[] {
       throw new Error(`Not a valid URL: ${input}`);
     }
     if (!/^https?:$/.test(url.protocol)) throw new Error('Only http and https URLs are supported');
-    if (url.username || url.password) throw new Error('URLs containing credentials are not supported');
+    if (url.username || url.password)
+      throw new Error('Leave the username and password out of the address and use the login setting (--login)');
     return url.href;
   });
 }
@@ -43,7 +44,7 @@ export function canonical(url: URL): string {
 /** Path without a trailing slash or index file: /a/index.html and /a/ are both "/a". */
 export const cleanPath = (url: URL) => url.pathname.replace(/\/index\.(html?|php)$/i, '').replace(/\/+$/, '');
 
-const bareHost = (host: string) => host.replace(/^www\./, '');
+export const bareHost = (host: string) => host.replace(/^www\./, '');
 
 /** Identity of a page: ignores scheme, "www.", trailing slashes and index files. */
 export function pageKey(href: string): string {

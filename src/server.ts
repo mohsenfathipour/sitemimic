@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
 import path from 'node:path';
+import { type Access, accessKinds, validateAccess } from './access.ts';
 import { DEFAULTS, loadConfig, type Options, RANGES, saveConfig, VERSION, validate } from './config.ts';
 import { mimic, type Progress } from './engine.ts';
 import { deleteSite, getSite, listSites, zipSite } from './sites.ts';
@@ -46,6 +47,8 @@ interface Job {
   id: string;
   url: string;
   options: Options;
+  /** Kinds of access used. The details stay out of the job, which the panel can read. */
+  access: string[];
   status: 'running' | 'done' | 'failed' | 'cancelled';
   startedAt: string;
   finishedAt?: string;
@@ -67,9 +70,11 @@ export async function startPanel(port: number): Promise<string> {
     if (typeof body?.url !== 'string' || !body.url.trim()) throw new BadRequest('Enter a site address');
     let key: string;
     let overrides: Partial<Options>;
+    let access: Access;
     try {
       key = siteDir(new URL(startUrls(body.url)[0]!));
       overrides = validate(body.options ?? {});
+      access = validateAccess(body.access ?? {});
     } catch (e) {
       throw new BadRequest((e as Error).message);
     }
@@ -81,6 +86,7 @@ export async function startPanel(port: number): Promise<string> {
       id: randomUUID(),
       url: body.url.trim(),
       options,
+      access: accessKinds(access),
       status: 'running',
       startedAt: new Date().toISOString(),
       progress: { phase: 'crawling', done: 0, total: 0, pages: 0, assets: 0 },
@@ -91,14 +97,20 @@ export async function startPanel(port: number): Promise<string> {
     const finished = [...jobs.values()].filter((j) => j.job.status !== 'running');
     for (const old of finished.slice(0, -20)) jobs.delete(old.job.id);
 
-    mimic(job.url, options, body.force === true, {
-      signal: abort.signal,
-      log: (message, level) => {
-        job.logs.push({ message, level });
-        if (job.logs.length > 300) job.logs.shift();
+    mimic(
+      job.url,
+      options,
+      body.force === true,
+      {
+        signal: abort.signal,
+        log: (message, level) => {
+          job.logs.push({ message, level });
+          if (job.logs.length > 300) job.logs.shift();
+        },
+        progress: (p) => void (job.progress = p),
       },
-      progress: (p) => void (job.progress = p),
-    })
+      access,
+    )
       .finally(() => (job.finishedAt = new Date().toISOString()))
       .then(
         ({ dir }) => {

@@ -98,6 +98,10 @@ The panel's Settings page saves your defaults to `mimic.config.json` in the curr
 | `--max-depth` | `5` | Links to follow from the home page |
 | `--concurrency` | `4` | Parallel page requests |
 | `--delay` | `200` | Milliseconds between page requests |
+| `--retries` | `2` | Extra attempts when the site is busy or the connection drops |
+| `--bandwidth` | none | Download speed limit in KB per second. With a low limit, raise `--timeout` too. |
+| `--language` | none | Preferred language, such as `fr` or `"fr-FR,fr;q=0.9"` |
+| `--proxy` | none | HTTP proxy, such as `http://proxy.example.com:8080` |
 | `--render` | `auto` | `auto`, `browser` or `http` |
 | `--scripts` | `auto` | `auto`, `keep` or `strip` JavaScript |
 | `--similarity` | `0.65` | How alike pages must be to share a template, from 0.1 to 1 |
@@ -117,6 +121,29 @@ mimic example.com --include "/blog/*" --also-visit /about/
 ```
 
 Links on pages that are not visited are not followed, so include the pages that lead to the ones you want. The home page is always visited.
+
+### Private and staging sites
+
+For a site that needs a login, use these flags or **Advanced > Access** on the New clone page.
+
+| Flag | Meaning |
+|---|---|
+| `--login user` | HTTP login, the kind the browser itself asks for. You are asked for the password. |
+| `--cookie "name=value"` | Cookies to send, for example copied from a browser where you are signed in |
+| `--header "Name: value"` | Extra header. Repeatable. |
+| `--proxy-login user` | Login for the proxy |
+
+```bash
+mimic staging.example.com --login preview
+```
+
+In scripts, put the passwords in `MIMIC_PASSWORD` and `MIMIC_PROXY_PASSWORD`. You can also write `--login user:password`, but your shell keeps that in its history.
+
+- **Never saved.** `mimic.json`, the ZIP file, your settings and the panel's list of runs only note which kinds were used, such as "login".
+- **Sent only to the site itself**, on the same host with or without `www`. Other hosts, including its other subdomains and CDNs, do not receive them, and neither does a plain `http` version of an `https` site.
+- **Links such as "log out" and "delete" are not followed** while you are logged in. The check goes by the address, so use an account that cannot change anything.
+
+The clone itself contains whatever the login could see. Check it before you share it.
 
 ## Security
 
@@ -140,7 +167,7 @@ Almost. Files that could not be downloaded keep their live address and are liste
 Their page was not visited, and the visited pages beside it do not share one layout, so any guess could open the wrong page. Raise `--max-pages` to visit more. The original address is kept in `data-mimic-href`. Forms are disconnected too, so a copy never submits to the live site.
 
 **Does it work on sites that need a login?**
-No. Sites behind a login or bot protection are not supported.
+Yes, if it uses an HTTP login or you can supply cookies. See [Private and staging sites](#private-and-staging-sites). Site Mimic does not fill in login forms or get past bot protection.
 
 ## Contributing
 

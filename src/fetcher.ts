@@ -1,7 +1,11 @@
 import { pathToFileURL } from 'node:url';
 import { type CheerioAPI, load, loadBuffer } from 'cheerio';
-import type { Browser, BrowserContext } from 'playwright';
+import type { Browser, BrowserContext, Page, Route } from 'playwright';
+import type { ProxyAgent } from 'undici';
+import { type Access, addAccess, basic, isPrivate, isTrusted } from './access.ts';
 import type { Options } from './config.ts';
+
+const PAGE_TYPES = 'text/html,application/xhtml+xml';
 
 export class HttpError extends Error {}
 
@@ -36,36 +40,138 @@ export class Fetcher {
   private options: Options;
   private signal: AbortSignal;
   private warn: (message: string) => void;
+  private access: Access;
+  private start: URL;
+  private proxyAgent?: ProxyAgent;
+  /** When the speed limit allows the next data. */
+  private freeAt = 0;
   private browser?: Promise<Browser>;
   private context?: Promise<BrowserContext | null>;
 
-  constructor(options: Options, signal: AbortSignal, warn: (message: string) => void) {
+  /** `start` is the address of the site, the only place `access` may be sent to. */
+  constructor(options: Options, access: Access, start: URL, signal: AbortSignal, warn: (message: string) => void) {
+    this.access = access;
+    this.start = start;
     this.options = options;
     this.signal = signal;
     this.warn = warn;
   }
 
+  /** Sends one request, following redirects itself so access details never reach another site. */
+  private async send(address: string, init: { method?: string; headers?: HeadersInit; body?: Buffer | null }, signal: AbortSignal) {
+    let url = new URL(address);
+    let { method = 'GET', body = null } = init;
+    for (let hop = 0; hop <= 10; hop++) {
+      const headers = new Headers(init.headers);
+      headers.set('user-agent', this.options.userAgent);
+      if (this.options.language) headers.set('accept-language', this.options.language);
+      if (isTrusted(url, this.start)) addAccess(headers, this.access);
+      else if (hop > 0) for (const name of ['authorization', 'cookie']) headers.delete(name);
+      const res = await this.fetch(url.href, { method, headers, body: body as BodyInit | null, signal, redirect: 'manual' });
+      const location = res.headers.get('location');
+      if (![301, 302, 303, 307, 308].includes(res.status) || !location) return { res, url: url.href };
+      await res.body?.cancel();
+      url = new URL(location, url);
+      if (!/^https?:$/.test(url.protocol)) throw new HttpError('Redirected to an unsupported address');
+      if (res.status <= 303 && method !== 'HEAD') {
+        method = 'GET';
+        body = null;
+      }
+    }
+    throw new HttpError('Too many redirects');
+  }
+
+  /** Node's fetch cannot use a proxy, so undici is loaded when there is one. */
+  private async fetch(url: string, init: RequestInit): Promise<Response> {
+    const { proxy } = this.options;
+    if (!proxy) return fetch(url, init);
+    const undici = await import('undici');
+    const { proxyUsername, proxyPassword } = this.access;
+    this.proxyAgent ??= new undici.ProxyAgent({
+      uri: proxy,
+      proxyTunnel: false,
+      ...(proxyUsername ? { token: basic(proxyUsername, proxyPassword) } : {}),
+    });
+    const headers = Object.fromEntries(new Headers(init.headers));
+    try {
+      return (await undici.fetch(url, { ...init, headers, dispatcher: this.proxyAgent } as never)) as unknown as Response;
+    } catch (e) {
+      // undici reports a refused proxy login as an invalid argument or an aborted request.
+      if (/\(407\)/.test(String((e as Error).cause))) throw new HttpError(describeStatus(407));
+      throw e;
+    }
+  }
+
+  /** Reads a body within the size cap and speed limit. `alive` is called as data arrives. */
+  private async read(res: Response, maxBytes: number, alive: () => void): Promise<Buffer> {
+    const tooBig = () => new HttpError(`Larger than ${Math.round(maxBytes / 1024 / 1024)} MB`);
+    if (Number(res.headers.get('content-length')) > maxBytes) {
+      await res.body?.cancel();
+      throw tooBig();
+    }
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    if (res.body) {
+      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+        size += chunk.length;
+        if (size > maxBytes) throw tooBig();
+        chunks.push(chunk);
+        if (this.options.bandwidth) {
+          // All downloads share one timeline, so together they stay under the limit.
+          this.freeAt = Math.max(this.freeAt, Date.now()) + (chunk.length / 1024 / this.options.bandwidth) * 1000;
+          while (this.freeAt - Date.now() > 0) {
+            alive();
+            await sleep(Math.min(this.freeAt - Date.now(), 500), this.signal);
+          }
+        }
+        alive();
+      }
+    }
+    return Buffer.concat(chunks);
+  }
+
+  /** Runs a request with a timeout that counts silence, not total time, so slow downloads can finish. */
+  private async withTimeout<T>(task: (signal: AbortSignal, alive: () => void) => Promise<T>): Promise<T> {
+    const idle = new AbortController();
+    const expire = () => idle.abort(new DOMException('Timed out', 'TimeoutError'));
+    let timer = setTimeout(expire, this.options.timeout);
+    const alive = () => {
+      clearTimeout(timer);
+      timer = setTimeout(expire, this.options.timeout);
+    };
+    try {
+      return await task(AbortSignal.any([this.signal, idle.signal]), alive);
+    } catch (e) {
+      throw idle.signal.aborted ? idle.signal.reason : e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** GET with a size cap, retrying when the server is busy or the connection drops. */
   async get(url: string, maxBytes: number, accept = '*/*'): Promise<Fetched> {
+    const { retries } = this.options;
     for (let attempt = 0; ; attempt++) {
-      let wait = 500 * 2 ** attempt;
+      let wait = Math.min(500 * 2 ** attempt, 30_000);
       try {
-        const res = await fetch(url, {
-          headers: { 'user-agent': this.options.userAgent, accept },
-          signal: AbortSignal.any([this.signal, AbortSignal.timeout(this.options.timeout)]),
+        const result = await this.withTimeout(async (signal, alive) => {
+          const { res, url: finalUrl } = await this.send(url, { headers: { accept } }, signal);
+          alive();
+          if (res.ok) {
+            return { url: finalUrl, contentType: res.headers.get('content-type') ?? '', body: await this.read(res, maxBytes, alive) };
+          }
+          await res.body?.cancel();
+          const retryable = res.status === 429 || res.status === 502 || res.status === 503;
+          if (!retryable || attempt >= retries) throw new HttpError(describeStatus(res.status));
+          wait = Math.min(Number(res.headers.get('retry-after')) * 1000 || wait, 30_000);
+          return null;
         });
-        if (res.ok) {
-          return { url: res.url || url, contentType: res.headers.get('content-type') ?? '', body: await readCapped(res, maxBytes) };
-        }
-        await res.body?.cancel();
-        const retryable = res.status === 429 || res.status === 502 || res.status === 503;
-        if (!retryable || attempt >= 2) throw new HttpError(`HTTP ${res.status}`);
-        wait = Math.min(Number(res.headers.get('retry-after')) * 1000 || wait, 30_000);
+        if (result) return result;
       } catch (e) {
         this.signal.throwIfAborted();
         if (e instanceof HttpError) throw e;
         if ((e as Error).name === 'TimeoutError') throw new Error('Timed out');
-        if (attempt >= 2) throw new Error((e as any).cause?.code ?? (e as Error).message);
+        if (attempt >= retries) throw new Error((e as any).cause?.code ?? (e as Error).message);
       }
       await sleep(wait, this.signal);
     }
@@ -76,9 +182,11 @@ export class Fetcher {
     if (this.options.render === 'browser') {
       const context = await this.getContext();
       if (!context) throw new Error('No browser available');
-      return this.render(context, url);
+      // With access details, same-site requests go through send(), which hides redirects from the browser.
+      const target = isPrivate(this.access) ? (await this.get(url, 20 * 1024 * 1024, PAGE_TYPES)).url : url;
+      return this.render(context, target);
     }
-    const res = await this.get(url, 20 * 1024 * 1024, 'text/html,application/xhtml+xml');
+    const res = await this.get(url, 20 * 1024 * 1024, PAGE_TYPES);
     if (!/html/i.test(res.contentType)) return null;
     const charset = /charset=["']?([^\s;"']+)/i.exec(res.contentType)?.[1];
     const $ = loadBuffer(res.body, charset ? { encoding: { transportLayerEncodingLabel: charset } } : {});
@@ -91,6 +199,7 @@ export class Fetcher {
 
   async close(): Promise<void> {
     await (await this.browser?.catch(() => null))?.close();
+    await this.proxyAgent?.destroy();
   }
 
   /** Screenshots local HTML files with the network off. Skipped when there is no browser. */
@@ -126,14 +235,28 @@ export class Fetcher {
   private async launch(): Promise<BrowserContext | null> {
     const { chromium } = await import('playwright');
     // Falls back to an installed Chrome when Playwright's own Chromium is missing.
-    this.browser = chromium.launch().catch(() => chromium.launch({ channel: 'chrome' }));
+    const { proxyUsername: username, proxyPassword: password } = this.access;
+    const proxy = this.options.proxy ? { proxy: { server: this.options.proxy, ...(username ? { username, password } : {}) } } : {};
+    this.browser = chromium.launch(proxy).catch(() => chromium.launch({ ...proxy, channel: 'chrome' }));
     try {
       const browser = await this.browser;
-      return await browser.newContext({
+      const { language } = this.options;
+      const locale = /^[a-z]{2,3}(-[a-z\d]{2,8})*/i.exec(language)?.[0];
+      const context = await browser.newContext({
         userAgent: this.options.userAgent,
         viewport: { width: 1440, height: 900 },
         serviceWorkers: 'block',
+        ...(locale ? { locale } : {}),
+        ...(language ? { extraHTTPHeaders: { 'accept-language': language } } : {}),
       });
+      if (isPrivate(this.access)) {
+        await context.route('**/*', (route) => this.relay(route));
+        // Browsers keep relayed pages away from this machine. A site that runs on it may need its other ports.
+        if (/^(localhost|127\.[\d.]+)$/.test(this.start.hostname)) {
+          await context.grantPermissions(['local-network-access'], { origin: this.start.origin });
+        }
+      }
+      return context;
     } catch {
       const hint = 'Could not start a browser. Run: npx playwright install chromium';
       if (this.options.render === 'browser') throw new Error(hint);
@@ -142,13 +265,49 @@ export class Fetcher {
     }
   }
 
+  /**
+   * Answers the browser's requests to the site with ones sent from here. Setting
+   * headers in the browser instead would also send them to other sites on redirects.
+   */
+  private async relay(route: Route): Promise<void> {
+    const request = route.request();
+    if (!URL.canParse(request.url()) || !isTrusted(new URL(request.url()), this.start)) return route.continue();
+    try {
+      await this.withTimeout(async (signal, alive) => {
+        const all = Object.entries(await request.allHeaders()).filter(
+          ([name]) => !/^(:|host$|connection$|content-length$|accept-encoding$)/i.test(name),
+        );
+        const { res } = await this.send(request.url(), { method: request.method(), headers: all, body: request.postDataBuffer() }, signal);
+        const body = await this.read(res, 100 * 1024 * 1024, alive);
+        const headers = Object.fromEntries(
+          [...res.headers].filter(([name]) => !/^(content-encoding|content-length|transfer-encoding|set-cookie)$/.test(name)),
+        );
+        const cookies = res.headers.getSetCookie();
+        if (cookies.length) headers['set-cookie'] = cookies.join('\n');
+        await route.fulfill({ status: res.status, headers, body });
+      });
+    } catch {
+      await route.abort().catch(() => {});
+    }
+  }
+
+  /** The browser downloads by itself, so it gets an equal share of the speed limit per page. */
+  private async limitSpeed(context: BrowserContext, page: Page): Promise<void> {
+    if (!this.options.bandwidth) return;
+    const session = await context.newCDPSession(page);
+    const downloadThroughput = (this.options.bandwidth * 1024) / this.options.concurrency;
+    await session.send('Network.enable');
+    await session.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput, uploadThroughput: -1 });
+  }
+
   private async render(context: BrowserContext, url: string): Promise<FetchedPage | null> {
     const page = await context.newPage();
     const onAbort = () => void page.close().catch(() => {});
     this.signal.addEventListener('abort', onAbort, { once: true });
     try {
+      await this.limitSpeed(context, page);
       const res = await page.goto(url, { waitUntil: 'load', timeout: this.options.timeout });
-      if (res && !res.ok()) throw new HttpError(`HTTP ${res.status()}`);
+      if (res && !res.ok()) throw new HttpError(describeStatus(res.status()));
       if (res && !/html/i.test(res.headers()['content-type'] ?? 'text/html')) return null;
       await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
       await page.evaluate(scrollThrough);
@@ -165,22 +324,10 @@ export class Fetcher {
   }
 }
 
-async function readCapped(res: Response, maxBytes: number): Promise<Buffer> {
-  const tooBig = () => new HttpError(`Larger than ${Math.round(maxBytes / 1024 / 1024)} MB`);
-  if (Number(res.headers.get('content-length')) > maxBytes) {
-    await res.body?.cancel();
-    throw tooBig();
-  }
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  if (res.body) {
-    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-      size += chunk.length;
-      if (size > maxBytes) throw tooBig();
-      chunks.push(chunk);
-    }
-  }
-  return Buffer.concat(chunks);
+function describeStatus(status: number): string {
+  if (status === 401) return 'HTTP 401: the site asks for a login, or the login is wrong';
+  if (status === 407) return 'HTTP 407: the proxy asks for a login, or the login is wrong';
+  return `HTTP ${status}`;
 }
 
 /** True when the HTML is an empty shell that a script is expected to fill. */

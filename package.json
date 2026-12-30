@@ -1,6 +1,6 @@
 {
   "name": "sitemimic",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Clone a website into a clean, offline theme: one HTML template per layout.",
   "type": "module",
   "bin": {
@@ -31,7 +31,8 @@
     "fflate": "^0.8.4",
     "playwright": "^1.66.1",
     "prettier": "^3.10.3",
-    "robots-parser": "^3.1.3"
+    "robots-parser": "^3.1.3",
+    "undici": "^7.30.5"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",

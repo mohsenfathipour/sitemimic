@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -103,6 +103,18 @@ test('validates and saves settings', async () => {
   assert.equal((await put({ maxPages: -1 })).status, 400);
   assert.equal((await put({ maxPages: 7 })).status, 200);
   assert.equal(((await (await fetch(`${base}/api/config`)).json()) as any).config.maxPages, 7);
+});
+
+test('runs with access details without showing or saving them', async () => {
+  const body = JSON.stringify({ url: 'http://127.0.0.1:9', options: { retries: 0 }, access: { username: 'me', password: 'pa55-word' } });
+  const res = await fetch(`${base}/api/jobs`, { method: 'POST', headers: JSON_TYPE, body });
+  assert.equal(res.status, 201);
+  const job = await res.text();
+  assert.deepEqual(JSON.parse(job).access, ['login']);
+  const seen = job + (await (await fetch(`${base}/api/state`)).text()) + (await readFile(path.join(cwd, 'mimic.config.json'), 'utf8'));
+  assert.ok(!seen.includes('pa55-word'));
+  const saved = await fetch(`${base}/api/config`, { method: 'PUT', headers: JSON_TYPE, body: '{"password":"pa55-word"}' });
+  assert.equal(saved.status, 400);
 });
 
 test('downloads a ZIP without internal files', async () => {

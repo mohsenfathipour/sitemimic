@@ -4,9 +4,11 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { styleText } from 'node:util';
 import { Command, InvalidArgumentError, Option } from 'commander';
+import { type Access, validateAccess } from './access.ts';
 import { DEFAULTS, loadConfig, type Options, VERSION, validate } from './config.ts';
 import { mimic } from './engine.ts';
 import { openExternal } from './open.ts';
+import { askHidden } from './prompt.ts';
 import { Reporter, size, table } from './reporter.ts';
 import { startPanel } from './server.ts';
 import { getSite, listSites, zipSite } from './sites.ts';
@@ -29,17 +31,41 @@ interface CloneFlags {
   verbose?: boolean;
   ignoreRobots?: boolean;
   keepTrackers?: boolean;
+  login?: string;
+  cookie?: string;
+  header?: string[];
+  proxyLogin?: string;
   [option: string]: unknown;
 }
 
+/** Splits "user:password". A missing password comes from the environment or a hidden prompt. */
+async function readLogin(text: string, variable: string, label: string): Promise<[string, string]> {
+  const colon = text.indexOf(':');
+  if (colon >= 0) return [text.slice(0, colon), text.slice(colon + 1)];
+  return [
+    text,
+    process.env[variable] ?? (await askHidden(label, `Set ${variable}, or run this in a terminal to be asked for the password`)),
+  ];
+}
+
+async function readAccess({ login, cookie, header, proxyLogin }: CloneFlags): Promise<Access> {
+  if (login === '' || proxyLogin === '') throw new Error('The login is empty. Use user or user:password');
+  const [username, password] = login ? await readLogin(login, 'MIMIC_PASSWORD', 'Password for the site: ') : ['', ''];
+  const [proxyUsername, proxyPassword] = proxyLogin
+    ? await readLogin(proxyLogin, 'MIMIC_PROXY_PASSWORD', 'Password for the proxy: ')
+    : ['', ''];
+  return validateAccess({ username, password, cookies: cookie ?? '', headers: header ?? [], proxyUsername, proxyPassword });
+}
+
 async function clone(url: string, flags: CloneFlags): Promise<void> {
-  const { force, zip, open, json, quiet, verbose, ignoreRobots, keepTrackers, ...rest } = flags;
+  const { force, zip, open, json, quiet, verbose, ignoreRobots, keepTrackers, login, cookie, header, proxyLogin, ...rest } = flags;
   const options: Options = {
     ...(await loadConfig()),
     ...validate(rest),
     ...(ignoreRobots ? { respectRobots: false } : {}),
     ...(keepTrackers ? { stripTrackers: false } : {}),
   };
+  const access = await readAccess({ login, cookie, header, proxyLogin });
   const abort = new AbortController();
   process.once('SIGINT', () => {
     process.exitCode = 130;
@@ -50,7 +76,7 @@ async function clone(url: string, flags: CloneFlags): Promise<void> {
   reporter.start(url);
   let result: Awaited<ReturnType<typeof mimic>>;
   try {
-    result = await mimic(url, options, Boolean(force), reporter.hooks(abort.signal));
+    result = await mimic(url, options, Boolean(force), reporter.hooks(abort.signal), access);
   } finally {
     reporter.stop();
   }
@@ -91,6 +117,8 @@ const program = new Command('mimic')
   .option('--concurrency <n>', `parallel page requests (default ${DEFAULTS.concurrency})`, number)
   .option('--delay <ms>', `gap between page requests (default ${DEFAULTS.delay})`, number)
   .option('--timeout <ms>', `per-request timeout (default ${DEFAULTS.timeout})`, number)
+  .option('--retries <n>', `extra attempts when a request fails (default ${DEFAULTS.retries})`, number)
+  .option('--bandwidth <KB/s>', 'download speed limit (default no limit)', number)
   .option('--include <pattern>', 'visit only matching pages, e.g. "/blog/*" (repeatable)', collect)
   .option('--exclude <pattern>', 'never visit matching pages, e.g. "/forum/*" (repeatable)', collect)
   .option('--also-visit <address>', 'extra page to visit, even outside the folder or patterns (repeatable)', collect)
@@ -98,6 +126,13 @@ const program = new Command('mimic')
   .option('--whole-site', 'leave the starting folder and visit the whole site')
   .option('--ignore-robots', 'ignore robots.txt (only for sites you may copy)')
   .option('--user-agent <text>', 'User-Agent header')
+  .option('--language <list>', 'preferred language, e.g. "fr" or "fr-FR,fr;q=0.9"')
+  .option('--proxy <address>', 'HTTP proxy, e.g. http://proxy.example.com:8080')
+  .optionsGroup('Access (never saved, sent only to the site itself):')
+  .option('--login <user[:password]>', 'HTTP login; asks for the password, or reads MIMIC_PASSWORD, if left out')
+  .option('--cookie <text>', 'cookies to send, e.g. "session=abc; theme=dark"')
+  .option('--header <line>', 'extra header, e.g. "X-Preview: yes" (repeatable)', collect)
+  .option('--proxy-login <user[:password]>', 'login for the proxy; the password can come from MIMIC_PROXY_PASSWORD')
   .optionsGroup('Templates:')
   .addOption(new Option('--render <mode>', 'how to load pages').choices(['auto', 'browser', 'http']))
   .addOption(new Option('--scripts <mode>', 'what to do with JavaScript').choices(['auto', 'keep', 'strip']))

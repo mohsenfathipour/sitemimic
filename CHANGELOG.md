@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.0
+
+### Added
+- Clone private and staging sites with an HTTP login, cookies or extra headers (`--login`, `--cookie`, `--header`, or Access on the New clone page). They are never saved and are sent only to the site itself.
+- HTTP proxy, with or without a login (`--proxy`, `--proxy-login`).
+- Preferred language (`--language`), retries (`--retries`) and a download speed limit (`--bandwidth`).
+
+### Changed
+- The timeout for a download counts time without data, so large files on slow connections can finish.
+
 ## 1.2.0
 
 ### Added

@@ -18,6 +18,14 @@ export interface Options {
   delay: number;
   /** Per-request timeout, in ms. */
   timeout: number;
+  /** Extra attempts when the server is busy or the connection drops. */
+  retries: number;
+  /** Download speed limit in KB per second. 0 means no limit. */
+  bandwidth: number;
+  /** Accept-Language header, such as "fr-FR,fr;q=0.9". Empty sends none. */
+  language: string;
+  /** HTTP proxy address, without a login. Empty means none. */
+  proxy: string;
   maxAssetMb: number;
   /** Once this much is saved, only CSS and scripts are still downloaded. 0 means no limit. */
   maxTotalMb: number;
@@ -55,6 +63,10 @@ export const DEFAULTS: Options = {
   concurrency: 4,
   delay: 200,
   timeout: 30_000,
+  retries: 2,
+  bandwidth: 0,
+  language: '',
+  proxy: '',
   maxAssetMb: 25,
   maxTotalMb: 0,
   skipTypes: [],
@@ -78,6 +90,8 @@ export const RANGES: Record<string, [min: number, max: number, integer: boolean]
   concurrency: [1, 16, true],
   delay: [0, 60_000, true],
   timeout: [1000, 300_000, true],
+  retries: [0, 10, true],
+  bandwidth: [0, 1_000_000, true],
   maxAssetMb: [0.1, 500, false],
   maxMinutes: [0, 1440, false],
   maxTotalMb: [0, 100_000, false],
@@ -87,6 +101,18 @@ const CHOICES: Record<string, string[]> = {
   render: ['auto', 'browser', 'http'],
   scripts: ['auto', 'keep', 'strip'],
 };
+
+function validateText(key: string, value: string): void {
+  if (key === 'language') {
+    if (value && !/^[a-z*][a-z\d,;=.*\- ]*$/i.test(value)) throw new Error('language should look like "fr" or "fr-FR,fr;q=0.9"');
+  } else if (key === 'proxy') {
+    if (!value) return;
+    const url = URL.canParse(value) ? new URL(value) : null;
+    if (!url || !/^https?:$/.test(url.protocol) || !url.hostname) throw new Error('proxy should look like http://proxy.example.com:8080');
+    if (url.username || url.password)
+      throw new Error('Leave the login out of the proxy address and use the proxy login setting (--proxy-login)');
+  } else if (!value.trim() || /[\r\n]/.test(value)) throw new Error(`${key} must be a non-empty single line`);
+}
 
 function validateList(key: string, value: unknown): void {
   if (!Array.isArray(value) || value.length > 200) throw new Error(`${key} must be a list of up to 200 entries`);
@@ -119,8 +145,8 @@ export function validate(input: unknown): Partial<Options> {
       validateList(key, value);
     } else if (typeof value !== typeof DEFAULTS[key as keyof Options]) {
       throw new Error(`${key} must be a ${typeof DEFAULTS[key as keyof Options]}`);
-    } else if (typeof value === 'string' && (!value.trim() || /[\r\n]/.test(value))) {
-      throw new Error(`${key} must be a non-empty single line`);
+    } else if (typeof value === 'string') {
+      validateText(key, value);
     }
   }
   return input as Partial<Options>;
