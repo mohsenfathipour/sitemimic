@@ -13,6 +13,7 @@
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-6366f1"></a>
   <img alt="Node.js 22.18+" src="https://img.shields.io/badge/node-22.18%2B-3c873a">
   <a href="https://github.com/mohsenfathipour/sitemimic/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/mohsenfathipour/sitemimic/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://sitemimic.mohsenfathipour.com/"><img alt="Website" src="https://img.shields.io/badge/website-sitemimic-0ea5e9"></a>
 </p>
 
 ![Site Mimic showing a cloned bookshop: three templates with thumbnails, and a desktop preview of the home page](docs/screenshots/templates.png)
