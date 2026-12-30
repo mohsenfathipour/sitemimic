@@ -126,7 +126,10 @@ async function api(path, method = 'GET', body) {
     throw new Error('The panel has stopped. Start it again with: mimic panel');
   }
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error);
+  if (!res.ok) {
+    if (path !== 'state') refresh().catch(() => {}); // an update may be the reason
+    throw new Error(data.error);
+  }
   return data;
 }
 
@@ -1033,6 +1036,8 @@ async function refresh() {
     if (before?.status === 'running' && job.status === 'done') toast(`${job.options.name || job.site} is ready.`);
   }
   state = next;
+  // Panels from before this check do not send the value. The message stays until the page is reloaded.
+  if (state.outdated !== false) $('outdated').hidden = false;
   const running = state.jobs.filter((j) => j.status === 'running').length;
   $('running').textContent = running;
   $('running').hidden = !running;
@@ -1044,6 +1049,7 @@ guard(async () => {
   info = await api('config');
   $('version').textContent = `Version ${info.version}`;
   await refresh();
+  addEventListener('focus', () => refresh().catch(() => {}));
   addEventListener('hashchange', () => {
     route();
     $('view').focus({ preventScroll: true });

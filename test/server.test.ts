@@ -10,6 +10,7 @@ import { startPanel } from '../src/server.ts';
 
 let base: string;
 let port: number;
+let code: string;
 let cwd: string;
 const start = process.cwd();
 const JSON_TYPE = { 'content-type': 'application/json' };
@@ -63,7 +64,10 @@ before(async () => {
   };
   await writeFile(path.join(site, 'mimic.json'), JSON.stringify(manifest));
   port = await freePorts();
-  base = await startPanel(port);
+  code = path.join(cwd, 'code');
+  await mkdir(code);
+  await writeFile(path.join(code, 'cli.js'), 'old');
+  base = await startPanel(port, code);
 });
 after(async () => {
   process.chdir(start);
@@ -96,6 +100,15 @@ test('refuses other hosts, other origins and paths outside the output folder', a
   const headers = { ...JSON_TYPE, origin: `http://127.0.0.1:${port + 1}` };
   assert.equal((await fetch(`${base}/api/jobs`, { method: 'POST', headers, body: '{"url":"a.test"}' })).status, 403);
   assert.equal((await fetch(`${base}/api/sites/demo.test`, { method: 'DELETE', headers })).status, 403);
+});
+
+test('says when the program was updated while the panel runs', async () => {
+  const outdated = async () => ((await (await fetch(`${base}/api/state`)).json()) as any).outdated;
+  assert.equal(await outdated(), false);
+  await writeFile(path.join(code, 'cli.js'), 'new');
+  assert.equal(await outdated(), true);
+  await writeFile(path.join(code, 'cli.js'), 'old');
+  assert.equal(await outdated(), false);
 });
 
 test('validates and saves settings', async () => {

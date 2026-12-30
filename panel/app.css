@@ -64,6 +64,16 @@ main:focus {
   outline: none;
 }
 
+.outdated {
+  grid-column: 1 / -1;
+  padding: 12px 18px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--line);
+}
+body:has(.outdated:not([hidden])) {
+  grid-template-rows: auto 1fr;
+}
+
 .sidebar {
   position: sticky;
   top: 0;
@@ -663,6 +673,9 @@ dialog form {
   body {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto 1fr;
+  }
+  body:has(.outdated:not([hidden])) {
+    grid-template-rows: auto auto 1fr;
   }
   .sidebar {
     position: static;

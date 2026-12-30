@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { type Access, accessKinds, validateAccess } from './access.ts';
@@ -75,8 +75,20 @@ function decode(part: string): string {
   }
 }
 
+/** A fingerprint of the program's files, to notice an update while the panel is running. */
+async function fingerprint(dir: string): Promise<string> {
+  const hash = createHash('sha256');
+  for (const file of (await readdir(dir)).filter((f) => /\.[jt]s$/.test(f)).sort()) {
+    hash.update(`${file}\0`).update(await readFile(path.join(dir, file)));
+  }
+  return hash.digest('hex');
+}
+
 /** Starts the panel and, on the next port, a preview server for finished clones. */
-export async function startPanel(port: number): Promise<string> {
+export async function startPanel(port: number, codeDir = import.meta.dirname): Promise<string> {
+  const startedWith = await fingerprint(codeDir);
+  // Files can be missing for a moment during an update.
+  const isOutdated = async () => (await fingerprint(codeDir).catch(() => '')) !== startedWith;
   const jobs = new Map<string, { job: Job; abort: AbortController; key: string }>();
   const previewOrigin = `http://127.0.0.1:${port + 1}`;
 
@@ -182,8 +194,8 @@ export async function startPanel(port: number): Promise<string> {
       return send(res, 200, await readFile(path.join(PANEL_DIR, asset)), MIME[path.extname(asset).slice(1)]!);
     }
     if (route === 'GET /api/state') {
-      const [sites, unfinished] = await Promise.all([summaries(), listUnfinished(await outRoot())]);
-      return json(res, 200, { jobs: [...jobs.values()].map((j) => j.job).reverse(), sites, unfinished, previewOrigin });
+      const [sites, unfinished, outdated] = await Promise.all([summaries(), listUnfinished(await outRoot()), isOutdated()]);
+      return json(res, 200, { jobs: [...jobs.values()].map((j) => j.job).reverse(), sites, unfinished, previewOrigin, outdated });
     }
     if (route === 'GET /api/config')
       return json(res, 200, { config: await loadConfig(), defaults: DEFAULTS, ranges: RANGES, version: VERSION, out: await outRoot() });

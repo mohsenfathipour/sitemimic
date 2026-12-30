@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- The panel says when Site Mimic was updated and the panel needs a restart.
+
 ## 1.4.0
 
 ### Added
